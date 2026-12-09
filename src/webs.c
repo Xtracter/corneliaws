@@ -33,6 +33,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "../include/conf.h"
 #include "../include/misc.h"
 #include "../include/base64.h"
+#include <strings.h>
 
 #define SA struct sockaddr
 #define AUTH_REQUEST_SENT		0
@@ -1257,55 +1258,90 @@ int get_user_pass_from_file(const char* file, const char* base64){
  return ret;
 }
 
-int handle_auth(http_request* request){
+/* Return the verified username only after successful authentication. */
+static int handle_auth_user(http_request* request, char* remote_user,
+                            size_t remote_user_size) {
+    char tmp[4096];
+    char cmp[4096];
+    remote_user[0] = '\0';
 
-	 int len;
-	 char tmp[2048];
-	 char cmp[2050];
-	 int handled=AUTH_OK;
-	 char* basic;
-	 int n = 0;
-	 char* decode;
-	 char* user;
-	 char* passwd;
+    for (int n = 0; serv_conf.auth[n] != NULL; n++) {
+        if (startsw(request->path, serv_conf.auth[n]->path)) continue;
 
-	while(1){
-	 if(serv_conf.auth[n]==NULL) break;
-	 if(!startsw(&request->path[0], &serv_conf.auth[n]->path[0])){
-	  if((basic=get_header(request,AUTHORIZATION))!=NULL){
-		decode=(char*)base64_decode((unsigned char*)basic+6, strlen(basic+6), &len);
-	 	decode[len]='\0';
-		user=get_user(decode, tmp);
-		passwd=get_passwd(decode);
-		sprintf(cmp, "%s:%s", user, crypt(passwd,SALT));
-		if((strstr(&serv_conf.auth[n]->base64auth[0],".passwd"))!=NULL){
-		  sprintf(tmp,"%s/conf/%s", &serv_conf.workdir[0], &serv_conf.auth[n]->base64auth[0]);
-	          if(get_user_pass_from_file(tmp, cmp)){
-		   return AUTH_OK;
-		}
-		}else{
-		  if(strcmp(&serv_conf.auth[n]->base64auth[0],cmp)==0){
-		   return AUTH_OK;
-		}
-	      }
-	    }
-	    strcpy(tmp,"HTTP/1.1 401 Unauthorized\r\n");
-	    socket_write(request,tmp,strlen(tmp));
+        const char* basic = get_header(request, AUTHORIZATION);
+        if (basic && strncasecmp(basic, "Basic ", 6) == 0) {
+            int len = 0;
+            char* decode = (char*)base64_decode(
+                (unsigned char*)basic + 6, strlen(basic + 6), &len);
 
-	    strcpy(tmp,"Connection: close\r\n");
-	    socket_write(request,tmp,strlen(tmp));
+            if (decode && len > 0 && (size_t)len < sizeof(tmp) &&
+                !memchr(decode, '\0', (size_t)len)) {
+                memcpy(tmp, decode, (size_t)len);
+                tmp[len] = '\0';
+                char* colon = strchr(tmp, ':');
+                if (colon && colon != tmp) {
+                    *colon = '\0';
+                    const char* hash = crypt(colon + 1, SALT);
+                    if (hash && strlen(tmp) < remote_user_size) {
+                        int written = snprintf(cmp, sizeof(cmp), "%s:%s", tmp, hash);
+                        if (written >= 0 && (size_t)written < sizeof(cmp)) {
+                            int valid = 0;
+                            if (strstr(serv_conf.auth[n]->base64auth, ".passwd")) {
+                                char path[4096];
+                                int count = snprintf(path, sizeof(path), "%s/conf/%s",
+                                    serv_conf.workdir, serv_conf.auth[n]->base64auth);
+                                if (count >= 0 && (size_t)count < sizeof(path))
+                                    valid = get_user_pass_from_file(path, cmp);
+                            } else {
+                                valid = strcmp(serv_conf.auth[n]->base64auth, cmp) == 0;
+                            }
+                            if (valid) {
+                                strcpy(remote_user, tmp);
+                                free(decode);
+                                return AUTH_OK;
+                            }
+                        }
+                    }
+                }
+            }
+            free(decode);
+        }
 
-	    sprintf(tmp,"WWW-Authenticate: Basic realm=%s\r\n\r\n",&serv_conf.auth[n]->realm[0]);
-	    socket_write(request,tmp,strlen(tmp));
+        strcpy(tmp, "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n");
+        socket_write(request, tmp, strlen(tmp));
+        snprintf(tmp, sizeof(tmp), "WWW-Authenticate: Basic realm=%s\r\n\r\n",
+                 serv_conf.auth[n]->realm);
+        socket_write(request, tmp, strlen(tmp));
+        socket_write(request, unauthorized, strlen(unauthorized));
+        return AUTH_REQUEST_SENT;
+    }
+    return AUTH_OK;
+}
 
-	    socket_write(request,unauthorized,strlen(unauthorized));
+int handle_auth(http_request* request) {
+    char remote_user[2048];
+    return handle_auth_user(request, remote_user, sizeof(remote_user));
+}
 
-	    handled=AUTH_REQUEST_SENT;
-	  }
-  	  n++;
-	}
+/* Append trusted authentication metadata to the CGI environment. */
+static int append_cgi_auth(http_response* response, const char* remote_user) {
+    if (!remote_user[0]) return 0;
+    size_t n = 0;
+    while (n < MAX_ENV_VARS && response->envp[n]) n++;
+    if (n + 2 >= MAX_ENV_VARS) return -1;
 
- return handled;
+    char* user = malloc(sizeof("REMOTE_USER=") + strlen(remote_user));
+    char* type = strdup("AUTH_TYPE=Basic");
+    if (!user || !type) {
+        free(user);
+        free(type);
+        return -1;
+    }
+    sprintf(user, "REMOTE_USER=%s", remote_user);
+    response->envp[n++] = user;
+    response->envp[n++] = type;
+    response->envp[n] = NULL;
+    return 0;
 }
 
 int allow_rest_path(const char* path){
@@ -1425,7 +1461,8 @@ void exec_response(http_request *request){
 	response.envp[0]=NULL;
 	response.request=request;
 
-	auth_mode=handle_auth(request);
+	char remote_user[2048];
+	auth_mode=handle_auth_user(request, remote_user, sizeof(remote_user));
 	switch(auth_mode){
 	 case AUTH_REQUEST_SENT:
 	  return;
@@ -1445,6 +1482,11 @@ void exec_response(http_request *request){
 	  send_bad_request(&response, D_404_NOT_FOUND);
 	}else{
 	  parse_env(&response);
+	  if (append_cgi_auth(&response, remote_user) != 0) {
+	    send_internal_error(&response);
+	    free_response(&response);
+	    return;
+	  }
 	  if(strcmp(response.request->method,HTTP_PUT)==0 &&
 		strcmp(serv_conf.allow_put,"yes")==0){
 	   doPut(&response);
@@ -1645,19 +1687,20 @@ void parse_env(http_response* res){
 
 	int n = 0;
 	char tmp[4096+1024];
-	char buff[1024];
-	char cpy[1024];
+	char cpy[4096+1024];
 
-	while(1){
-	  memset(&buff[0],0,1024);
-	  memset(&cpy[0],0,1024);
-	  if(res->request->headers[n]==NULL) break;
-	  strcpy(tmp, res->request->headers[n]);
-	  res->envp[n]=(char*)malloc(strlen(tmp)+6);
-	  sprintf(res->envp[n],"HTTP_%s", toupperc(&cpy[0],tmp,'='));
-	  if(n>=MAX_ENV_VARS-10) break;
-	  n++;
-	}
+    /* Reserve 15 standard entries, 2 auth entries and the NULL terminator. */
+    for (int h = 0; h < res->request->headers_len && n < MAX_ENV_VARS - 18; h++) {
+        const char* header = res->request->headers[h];
+        if (!header) break;
+        if (strncasecmp(header, "Authorization=", 14) == 0 ||
+            strncasecmp(header, "Proxy-Authorization=", 20) == 0) continue;
+        memset(cpy, 0, sizeof(cpy));
+        snprintf(tmp, sizeof(tmp), "%s", header);
+        res->envp[n] = malloc(strlen(tmp) + 6);
+        sprintf(res->envp[n], "HTTP_%s", toupperc(cpy, tmp, '='));
+        n++;
+    }
 
 	if(strcmp(&res->request->method[0],"POST")==0 && res->request->post_data!=NULL){
 	  res->content_length=atoi(get_header(res->request,"Content-Length="));
@@ -1741,6 +1784,7 @@ void parse_env(http_response* res){
 	strcpy(res->envp[n], tmp);
 	n++;
 
+    res->envp[n] = NULL;
 }
 
 int read_post_data(http_request *request, unsigned int len){
