@@ -14,6 +14,7 @@
 ******************************************************
 
 <b>Quick start:</b><br>
+><b>Install gcc and make</b><br>
 ><b>git clone https://github.com/CrazedoutSoft/cornelia.git</b><br>
 ><b>cd cornelia</b><br>
 ><b>./build_all no-ssl-no-warn</b>  [<i>no_ssl-no-warn</i> excludes problems with ssl/tls and compiler warnings]<br>
