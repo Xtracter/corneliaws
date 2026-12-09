@@ -40,7 +40,7 @@ Default HTTP port is 8080, SSL/TLS 8443 and SSL/SSL 8444. Edit this in conf/corn
 >make (or 'make no_ssl' for http only)<br/>
 >bin/startup.sh (may have to chmod 755 on *.sh files in /bin) starts http server.<br/>
 >bin/startup.sh http starts http server only.<br/>
->bin/startup.sh ssl starts ssl server only.<br/>
+>bin/startup.sh ssl starts ssl server only. (Deprecated)<br/>
 >bin/startup.sh tls starts tls server only.<br/>
 >bin/startup.sh all starts http,ssl and tls server.<br/>
 
