@@ -61,6 +61,8 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include <sys/stat.h>
 #include <errno.h>
 #include <stdarg.h>
+#include <signal.h>
+#include <sys/wait.h>
 
 int check_shutdown(int mode);
 void handle_request(int sockfd, char* clientIP, void* cSSL);

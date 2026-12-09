@@ -24,6 +24,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 	Cornelia is his younger sister. She is Small, Fast and Furious...
 	/Fredrik.
 */
+#define _POSIX_C_SOURCE 200809L
 
 #include "../include/webs.h"
 #include "../include/mkpasswd.h"
@@ -92,85 +93,245 @@ void confc(int init);
 #define ERROR	    1
 #define ACCESS	    0
 
-void init_server() {
+static volatile sig_atomic_t server_running = 1;
 
-	int loop=1;
-	int connfd;
-	int port = serv_conf.port;
-        int sockfd;
-	unsigned int len;
-        struct sockaddr_in servaddr, cli;
-        struct sockaddr_in* pV4Addr;
-        struct in_addr ipAddr;
+static void shutdown_hook(int sig) {
+    (void)sig;
+    server_running = 0;
+}
 
-        sockfd = socket(AF_INET, SOCK_STREAM, 0);
-        if (sockfd == -1) {
-	  printf("Fatal: Socket creation failed.\n");
-	  exit(-1);
+static void child_handler(int sig) {
+    (void)sig;
+
+    int saved_errno = errno;
+
+    while (waitpid(-1, NULL, WNOHANG) > 0) {
+        /* Reap terminated child processes. */
+    }
+
+    errno = saved_errno;
+}
+
+static void init_shutdown_hook(void) {
+
+    struct sigaction sa = {0};
+
+    sigemptyset(&sa.sa_mask);
+    sa.sa_handler = shutdown_hook;
+    sa.sa_flags = 0;
+
+    if (sigaction(SIGTERM, &sa, NULL) == -1 ||
+        sigaction(SIGINT, &sa, NULL) == -1) {
+        perror("sigaction");
+        exit(EXIT_FAILURE);
+    }
+
+    sa.sa_handler = child_handler;
+    sa.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+
+    if (sigaction(SIGCHLD, &sa, NULL) == -1) {
+        perror("sigaction SIGCHLD");
+        exit(EXIT_FAILURE);
+    }
+
+    signal(SIGPIPE, SIG_IGN);
+}
+
+void init_server(void) {
+
+    int sockfd;
+    int connfd;
+    int port = serv_conf.port;
+    int reuse = 1;
+
+    struct sockaddr_in servaddr, cli;
+    socklen_t len;
+
+    server_running = 1;
+
+    init_shutdown_hook();
+
+    sockfd = socket(AF_INET, SOCK_STREAM, 0);
+
+    if (sockfd == -1) {
+        perror("Fatal: Socket creation failed");
+        exit(EXIT_FAILURE);
+    }
+
+    if (setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR,
+                   &reuse, sizeof(reuse)) < 0) {
+        perror("setsockopt(SO_REUSEADDR)");
+    }
+
+    memset(&servaddr, 0, sizeof(servaddr));
+
+    servaddr.sin_family = AF_INET;
+    servaddr.sin_addr.s_addr = htonl(INADDR_ANY);
+    servaddr.sin_port = htons(port);
+
+    if (bind(sockfd, (SA*)&servaddr,
+             sizeof(servaddr)) < 0) {
+
+        perror("Fatal: Socket bind failed");
+        close(sockfd);
+        exit(EXIT_FAILURE);
+    }
+
+    if (listen(sockfd, SOMAXCONN) < 0) {
+        perror("Fatal: Socket listen failed");
+        close(sockfd);
+        exit(EXIT_FAILURE);
+    }
+
+    printf("\nCornelia listening on %d [HTTP]\n", port);
+    printf("Server PID: %ld\n", (long)getpid());
+
+    confc(1);
+
+    struct pollfd pfd = {
+        .fd = sockfd,
+        .events = POLLIN
+    };
+
+    while (server_running) {
+
+        if (check_shutdown(1)) {
+            break;
         }
-	if (setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, &(int){1}, sizeof(int)) < 0)
-	    printf("setsockopt(SO_REUSEADDR) failed");
 
-        memset(&servaddr, 0, sizeof(servaddr));
-        servaddr.sin_family = AF_INET;
-        servaddr.sin_addr.s_addr = htonl(INADDR_ANY);
-        servaddr.sin_port = htons(port);
+        /*
+         * Wait for an incoming connection.
+         * Wake up every second to check shutdown.
+         */
+        int ready = poll(&pfd, 1, 1000);
 
-        if ((bind(sockfd, (SA*)&servaddr, sizeof(servaddr))) != 0) {
-	  fprintf(stderr,"Fatal: Socket bind failed.\nIs server already running?\nTry bin/restart.sh\n\n");
-	  printf("\nFatal: Socket bind failed.\nIs server already running?\nTry bin/restart.sh\n\n");
-	  exit(-1);
+        if (!server_running) {
+            break;
         }
 
-        if ((listen(sockfd, 5)) != 0) {
-	  printf("Fatal: sock listen failed.\n\nTry bin/restart.sh\n\n");
-	  exit(-1);
+        if (ready < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+
+            perror("poll");
+            break;
+        }
+
+        if (ready == 0) {
+            continue;
+        }
+
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            fprintf(stderr, "Listening socket error.\n");
+            break;
+        }
+
+        if (!(pfd.revents & POLLIN)) {
+            continue;
         }
 
         len = sizeof(cli);
-        printf("\nCornelia listening on %d [HTTP]\n", serv_conf.port);
 
-	confc(1);
-        while(loop){
-	  connfd = accept(sockfd, (SA*)&cli, &len);
-	  if(check_shutdown(1)) {
-	    printf("Shutdown received. Cornelia HTTP exiting.\n");
-	    shutdown(connfd,SHUT_RDWR);
-	    break;
-	  }
-	  if(auto_reload_conf) confc(0);
-	  if(connfd==-1){
-	  char log_tmp[64];
-	  sprintf(log_tmp,"Client socket failed. errno %d\n", errno);
-	   logc(ERROR, log_tmp);
-           continue;
-	  }
-	  int pid = fork();
-	  if(pid>0){
+        connfd = accept(sockfd, (SA*)&cli, &len);
 
-	    memset(&cip[0],0,16);
-            pV4Addr = (struct sockaddr_in*)&cli;
-            ipAddr = pV4Addr->sin_addr;
-            inet_ntop(AF_INET, &ipAddr, &cip[0], INET_ADDRSTRLEN );
-
-	    struct timeval tv;
-	    tv.tv_sec = 0;
-	    tv.tv_usec = serv_conf.keep_alive_timeout;
-	    setsockopt(connfd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof tv);
-	    handle_request(connfd,cip,NULL);
-	    shutdown(connfd,SHUT_RDWR);
-	    loop=0;
-	    if(c_debug) printf("exit\n");
-	  }
-        }
         if (connfd < 0) {
-	  perror("Fatal:Server accept failed.\n");
-	  exit(-1);
+
+            if (errno == EINTR) {
+                continue;
+            }
+
+            char log_tmp[128];
+
+            snprintf(log_tmp, sizeof(log_tmp),
+                     "Client socket failed. errno %d\n",
+                     errno);
+
+            logc(ERROR, log_tmp);
+            continue;
         }
 
-}
+        if (!server_running) {
+            close(connfd);
+            break;
+        }
 
-void localtime_r(time_t* t, struct tm* tm_info);
+        if (auto_reload_conf) {
+            confc(0);
+        }
+
+        pid_t pid = fork();
+
+        if (pid < 0) {
+            perror("fork");
+            close(connfd);
+            continue;
+        }
+
+        if (pid == 0) {
+
+            /*
+             * CHILD PROCESS
+             */
+
+            close(sockfd);
+
+            signal(SIGTERM, SIG_DFL);
+            signal(SIGINT, SIG_DFL);
+            signal(SIGCHLD, SIG_DFL);
+
+            memset(cip, 0, 16);
+
+            inet_ntop(AF_INET,
+                      &cli.sin_addr,
+                      cip,
+                      INET_ADDRSTRLEN);
+
+            struct timeval tv;
+
+            tv.tv_sec =
+                serv_conf.keep_alive_timeout / 1000000;
+
+            tv.tv_usec =
+                serv_conf.keep_alive_timeout % 1000000;
+
+            setsockopt(connfd, SOL_SOCKET,
+                       SO_RCVTIMEO, &tv, sizeof(tv));
+
+            handle_request(connfd, cip, NULL);
+
+            shutdown(connfd, SHUT_RDWR);
+            close(connfd);
+
+            if (c_debug) {
+                printf("Worker %ld exiting.\n",
+                       (long)getpid());
+                fflush(stdout);
+            }
+
+            _exit(EXIT_SUCCESS);
+        }
+
+        /*
+         * PARENT PROCESS
+         * Continue accepting connections.
+         */
+
+        close(connfd);
+    }
+
+    /*
+     * SERVER SHUTDOWN
+     */
+
+    printf("Shutdown received. Cornelia HTTP exiting.\n");
+
+    close(sockfd);
+
+    server_running = 0;
+
+    fflush(stdout);
+}
 
 int check_shutdown(int mode){
 
@@ -2058,7 +2219,7 @@ int main(int args, char* argv[]){
           }
 	  else if(strcmp(argv[i],"-reload")==0) auto_reload_conf=1;
 	  else if(strcmp(argv[i],"-head")==0) dump_req=1;
-	  else if(strcmp(argv[i],"-ssl")==0) use_ssl=1;
+	  else if(strcmp(argv[i],"-ssl (Deprecated)")==0) use_ssl=1;
 	  else if(strcmp(argv[i],"-tls")==0) use_tls=1;
 	  else if(strcmp(argv[i],"-i")==0) dump_c=1;
 	  else if(strcmp(argv[i],"-d")==0) c_debug=1;
