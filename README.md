@@ -1,7 +1,7 @@
 
 <div >
 <a href="https://github.com/othneildrew/Best-README-Template">
-    <img src="http://194.104.94.83/images/cornelia.svg" alt="Logo" width="600" >
+    <img src="http://194.104.94.83/images/banner.jpg" alt="Logo" width="600" >
   </a>
  
 </div>
