@@ -34,6 +34,8 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "../include/misc.h"
 #include "../include/base64.h"
 #include <strings.h>
+#include <limits.h>
+#include <zlib.h>
 
 #define SA struct sockaddr
 #define AUTH_REQUEST_SENT		0
@@ -742,7 +744,7 @@ int socket_write(const http_request* request, const char* buffer, int len){
 
 void send_bad_request(http_response* response, char* code){
 	if(c_debug) printf("[send bad request]\n");
-     	char buffer[4096];
+     	char buffer[8192];
 	response->content_length=strlen(bad_request);
 	strcpy(&response->content_type[0],"text/html");
         get_head(response, &buffer[0], code,0,0);
@@ -755,7 +757,7 @@ void send_bad_request(http_response* response, char* code){
 void send_bad_request2(http_request* request){
 
 	if(c_debug) printf("[send bad request 2]\n");
-        char buffer[4096];
+        char buffer[8192];
         http_response response;
         response.request=request;
         response.content_length=strlen(bad_request);
@@ -774,7 +776,7 @@ void send_forbidden(http_request* request){
 
 	if(c_debug) printf("[send forbidden]\n");
 
-     	char buffer[4096];
+     	char buffer[8192];
 	http_response response;
 	response.request=request;
         response.content_length=strlen(forbidden);
@@ -790,7 +792,7 @@ void send_forbidden(http_request* request){
 void send_internal_error(http_response* response){
 
 	if(c_debug) printf("[send internal error]\n");
-     	char buffer[4096];
+     	char buffer[8192];
         response->content_length=strlen(internal_server_error);
         strcpy(&response->content_type[0],"text/html");
         get_head(response, &buffer[0], D_500_INTERNAL_SERVER_ERROR, 0,0);
@@ -804,7 +806,7 @@ void send_internal_error(http_response* response){
 void send_internal_error2(http_request* request){
 
 	if(c_debug) printf("[send internal error 2]\n");
-     	char buffer[4096];
+     	char buffer[8192];
 	http_response response;
 	response.request=request;
         response.content_length=strlen(forbidden);
@@ -972,10 +974,10 @@ char* get_content_type(char* file, char* ct){
 
 char* get_head(http_response* response, char* head, char* code, int skipcl, int skipct){
 
-	char tmp[1024];
+	char tmp[8192];
 	char date[64];
 
-	memset(head,0,4096);
+	head[0] = '\0';
 	memset(date,0,64);
 
 	get_formated_date(date,64);
@@ -1019,149 +1021,349 @@ char* get_head(http_response* response, char* head, char* code, int skipcl, int 
  return head;
 }
 
-int exec_cgi(http_response* response, const char* exe_ptr){
-
-        int n = 0;
-        int r = 0;
-	int z = 0;
-	char* argv[128];
-
-        char headb[2048];
-        char file_path[4096];
-	char executable[1024];
-	int  clen=0;
-
-        int pipefd[2];
-        int pin[2];
-	int pid;
-	int abort=0;
-
-        n=pipe(pipefd);
-        n=pipe(pin);
-        n=0;
-
-	if(c_debug) printf("[exec_cgi]\n");
-
-        sprintf(file_path,"%s%s%s",
-		&response->request->virtual_path[0],&response->request->path[0],&response->request->file[0]);
-
-	if(strcmp(exe_ptr,"[shell]")!=0){
-	  strcpy(executable, exe_ptr);
-	  argv[0]=(char*)malloc(strlen(file_path)+1);
- 	  strcpy(argv[0],file_path);
-	  argv[1]=NULL;
-	}else{
-	  strcpy(executable, file_path);
-	  argv[0]=(char*)malloc(strlen(file_path)+1);
- 	  strcpy(argv[0],file_path);
-	  argv[1]=NULL;
-	}
-
-	int ex=0;
-        if ((pid=fork()) > 0){
-          close(pipefd[0]);
-          dup2(pin[0], 0);
-          dup2(pipefd[1], 1);
-          dup2(pipefd[1], 2);
-          close(pipefd[1]);
-          if((ex=execve(executable, argv, response->envp))==-1){
-	   logc(ERROR, "Error in exec:", executable);
-	   abort=1;
-	  }
-        }else if(pid==-1){
-	  printf("Bad fork() in exec_cgi\n");
-	}
-	else{
-          close(pipefd[1]);
-	  if(!abort){
-	    if(c_debug) printf("in post:%d\n", response->request->post_data!=NULL);
-            if(strcmp(&response->request->method[0],HTTP_POST)==0 && response->request->post_data!=NULL) {
-	      clen = response->content_length;
-	      r=write(pin[1], response->request->post_data, clen);
-	      if(c_debug) printf("[post_data_written: %d]\n",r);
-	    }
-            get_head(response, headb, D_200_OK, 1, 1);
-	    strcat(headb,"Transfer-Encoding: chunked\n");
-	    n=socket_write(response->request, headb, strlen(headb));
-	    // TODO: Make gzip/chunked work.
-	    /*
-	    if((z = accept_encoding(response->request,"gzip"))){
-              memset(headb,0,2048);
-	      sprintf(headb,"Content-Encoding: gzip\n");
-  	      n=socket_write(response->request, headb, strlen(headb));
-	    }
-	    */
-	    n=write_chunked(pipefd[0], response->request,z);
-	  }
-
-	  (void)(r);
-	  close(pipefd[0]);
-	  close(pin[0]);
-	  close(pin[1]);
-	}
-
-        n = 0;
-        while(1){
-	 if(argv[n]==NULL) break;
-	   free(argv[n++]);
-        }
-
-	if(abort) {
-		printf("Abort\n");
-		send_internal_error(response);
-
-	}
-
- return n;
+/*
+ * CGI response pipeline:
+ * parse CGI headers -> (optional) one gzip stream -> HTTP chunk framing.
+ * All writes still go through socket_write(), including TLS connections.
+ */
+static int socket_write_all(http_request *request, const void *data, size_t len) {
+    const char *p = data;
+    while (len) {
+        int want = len > INT_MAX ? INT_MAX : (int)len;
+        int n = socket_write(request, p, want);
+        if (n < 0 && errno == EINTR && request->cSSL == NULL) continue;
+        if (n <= 0 || n > want) return -1;
+        p += n;
+        len -= (size_t)n;
+    }
+    return 0;
 }
 
-int write_chunked(int fd, http_request* request, int gzip){
+static int cgi_text(http_request *request, const char *text) {
+    return socket_write_all(request, text, strlen(text));
+}
 
-	int r=0;
-	int n=0;
-	char line[64];
-	char buffer[CHUNK_SIZE];
-	char comp[CHUNK_SIZE];
-	size_t c_len;
+static int cgi_header(http_request *request, const char *name, const char *value) {
+    return cgi_text(request, name) || cgi_text(request, ": ") ||
+           cgi_text(request, value) || cgi_text(request, "\r\n") ? -1 : 0;
+}
 
-	http_request tmp_request;
+static int send_chunk(http_request *request, const void *data, size_t len,
+                      int chunked) {
+    if (!len) return 0;
+    if (!chunked) return socket_write_all(request, data, len);
+    char line[32];
+    int n = snprintf(line, sizeof(line), "%zX\r\n", len);
+    if (n < 0 || (size_t)n >= sizeof(line)) return -1;
+    return socket_write_all(request, line, (size_t)n) ||
+           socket_write_all(request, data, len) ||
+           cgi_text(request, "\r\n") ? -1 : 0;
+}
 
-	tmp_request.sockfd=fd;
-	tmp_request.cSSL = NULL;//request->cSSL;
+static int stream_cgi_body(int fd, http_request *request, z_stream *zs,
+                           int chunked, int suppress_body) {
+    unsigned char input[CHUNK_SIZE], output[CHUNK_SIZE];
+    for (;;) {
+        ssize_t r;
+        do { r = read(fd, input, sizeof(input)); } while (r < 0 && errno == EINTR);
+        if (r < 0) return -1;
+        size_t n = (size_t)r;
+        int eof = r == 0;
+        if (!suppress_body) {
+            if (!zs) {
+                if (send_chunk(request, input, n, chunked)) return -1;
+            } else {
+                zs->next_in = input;
+                zs->avail_in = (uInt)n;
+                do {
+                    zs->next_out = output;
+                    zs->avail_out = sizeof(output);
+                    int rc = deflate(zs, eof ? Z_FINISH : Z_NO_FLUSH);
+                    if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR)
+                        return -1;
+                    size_t produced = sizeof(output) - zs->avail_out;
+                    if (send_chunk(request, output, produced, chunked)) return -1;
+                    if (rc == Z_STREAM_END)
+                        return chunked ? cgi_text(request, "0\r\n\r\n") : 0;
+                    if (rc == Z_BUF_ERROR && (eof || zs->avail_in)) return -1;
+                } while (zs->avail_in || zs->avail_out == 0 || eof);
+            }
+        }
+        if (eof) break;
+    }
+    return chunked && !suppress_body ? cgi_text(request, "0\r\n\r\n") : 0;
+}
 
-	// Read cgi head;
-	memset(buffer,0,256);
-	while(1){
-	  n=readline(&tmp_request, buffer, 256);
-	  strcat(buffer,"\n");
-	  n=socket_write(request, buffer, strlen(buffer));
-	  if(n<3) break;
-	}
+static int cgi_token_char(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= '0' && c <= '9') || (c && strchr("!#$%&'*+-.^_`|~", c));
+}
 
-	memset(buffer,0,CHUNK_SIZE);
-	memset(comp,0,CHUNK_SIZE);
+/* Read a CGI header line without consuming any bytes of the body.
+ * Accept LF or CRLF; reject oversized lines and embedded control characters.
+ */
+static int cgi_read_byte(int fd) {
+    unsigned char c;
+    ssize_t r;
+    do { r = read(fd, &c, 1); } while (r < 0 && errno == EINTR);
+    return r == 1 ? c : -1;
+}
 
-	while((r=read(fd,buffer, CHUNK_SIZE))){
-	  if(gzip){
-	    n=compress_stream((unsigned char*)buffer,r,(unsigned char*)comp,&c_len);
-	    if(dump_req) printf("gzip:%d %d %zu\n", n, r, c_len);
-	    r=c_len;
-	  }
-	  sprintf(line,"%X\r\n",r);
-	  n=socket_write(request, line, strlen(line));
-          if(gzip) {
-	    n=socket_write(request, comp, r);
-	  }else{
-	    n=socket_write(request, buffer, r);
-          }
-  	  n=socket_write(request, "\r\n", 2);
-	}
+static int cgi_read_line(int fd, char *line, size_t capacity) {
+    size_t n = 0;
+    int c;
+    while ((c = cgi_read_byte(fd)) >= 0) {
+        if (c == '\n') {
+            line[n] = '\0';
+            return 0;
+        }
+        if (c == '\r') {
+            if (cgi_read_byte(fd) != '\n') return -1;
+            line[n] = '\0';
+            return 0;
+        }
+        if ((c < 32 && c != '\t') || c == 127 || n + 1 >= capacity)
+            return -1;
+        line[n++] = (char)c;
+    }
+    return -1;
+}
 
-	sprintf(line,"%X\r\n",0);
-	n=socket_write(request, line, strlen(line));
-	n=socket_write(request, "\r\n", 2);
+static int cgi_named_token(const char *list, const char *name) {
+    size_t len = strlen(name);
+    while (*list) {
+        while (*list == ' ' || *list == '\t' || *list == ',') list++;
+        const char *start = list;
+        while (*list && *list != ',') list++;
+        const char *end = list;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        if ((size_t)(end - start) == len && !strncasecmp(start, name, len))
+            return 1;
+    }
+    return 0;
+}
 
-  return n;
+static int cgi_hop_header(const char *name) {
+    static const char *const blocked[] = {
+        "Content-Length", "Connection", "Keep-Alive", "Proxy-Connection",
+        "Transfer-Encoding", "TE", "Trailer", "Upgrade", "Server", "Date", NULL
+    };
+    for (int i = 0; blocked[i]; i++)
+        if (!strcasecmp(name, blocked[i])) return 1;
+    return 0;
+}
+
+/* Return -2 if no response has been sent yet, -1 on a streaming failure.
+ * fd is borrowed: the caller remains responsible for closing it.
+ */
+int write_chunked(int fd, http_request *request, int gzip) {
+    char storage[32768], line[8192], date[64] = {0}, status_line[256];
+    char *names[128], *values[128];
+    size_t used = 0, count = 0;
+    const char *status = NULL;
+    int code = 200, ret = -2, has_type = 0, has_encoding = 0, location = 0;
+    int zinit = 0;
+    z_stream zs = {0};
+    for (;;) {
+        if (cgi_read_line(fd, line, sizeof(line))) goto done;
+        if (!line[0]) break;
+        size_t len = strlen(line) + 1;
+        if (count == sizeof(names)/sizeof(names[0]) || len > sizeof(storage)-used)
+            goto done;
+        char *name = storage + used;
+        memcpy(name, line, len);
+        used += len;
+        char *value = strchr(name, ':');
+        if (!value || value == name) goto done;
+        *value++ = '\0';
+        for (const char *p = name; *p; p++)
+            if (!cgi_token_char((unsigned char)*p)) goto done;
+        while (*value == ' ' || *value == '\t') value++;
+        char *end = value + strlen(value);
+        while (end > value && (end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
+        if (!strcasecmp(name, "Status")) {
+            if (status || strlen(value) < 3 || strlen(value) > 200 ||
+                value[0] < '2' || value[0] > '5' ||
+                value[1] < '0' || value[1] > '9' ||
+                value[2] < '0' || value[2] > '9' ||
+                (value[3] && value[3] != ' ')) goto done;
+            status = value;
+            code = atoi(value);
+        } else {
+            /* CGI must emit an unframed entity body; don't re-chunk framed data. */
+            if (!strcasecmp(name, "Transfer-Encoding")) goto done;
+            names[count] = name;
+            values[count++] = value;
+        }
+    }
+
+    /* Read connection-specific options before the ordinary header filtering. */
+    for (size_t i = 0; i < count; i++) {
+        if (cgi_hop_header(names[i])) continue;
+        int skip = 0;
+        for (size_t j = 0; j < count; j++)
+            if (!strcasecmp(names[j], "Connection") &&
+                cgi_named_token(values[j], names[i])) skip = 1;
+        if (skip) {
+            /* Removing representation metadata could corrupt the response. */
+            if (!strcasecmp(names[i], "Content-Encoding") ||
+                !strcasecmp(names[i], "Content-Type")) goto done;
+            continue;
+        }
+        if (!strcasecmp(names[i], "Content-Type")) has_type = 1;
+        if (!strcasecmp(names[i], "Content-Encoding") ||
+            !strcasecmp(names[i], "Content-Range")) has_encoding = 1;
+        if (!strcasecmp(names[i], "Location")) location = 1;
+    }
+    if (!status) {
+        status = location ? "302 Found" : "200 OK";
+        code = location ? 302 : 200;
+    }
+    int head = !strcmp(request->method, HTTP_HEAD);
+    int no_entity = code == 204 || code == 205 || code == 304;
+    int suppress = head || no_entity;
+    int http11 = !strcmp(request->httpv, "HTTP/1.1");
+    int chunked = http11 && !suppress;
+    int can_gzip = !no_entity && !has_encoding && code != 206;
+    gzip = gzip && can_gzip;
+    if (!http11) strcpy(request->connection, "close");
+
+    if (gzip && !suppress) {
+        if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED,
+                         MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+            goto done;
+        zinit = 1;
+    }
+
+    /* All validation and compression initialization precede the status line. */
+    ret = -1;
+    int n = snprintf(status_line, sizeof(status_line), "%s %s%s\r\n",
+                     http11 ? "HTTP/1.1" : "HTTP/1.0", status,
+                     status[3] ? "" : " ");
+    if (n < 0 || (size_t)n >= sizeof(status_line) || cgi_text(request, status_line))
+        goto done;
+    get_formated_date(date, sizeof(date));
+    if (cgi_header(request, "Server", serv_conf.server_name) ||
+        cgi_header(request, "Date", date) ||
+        cgi_header(request, "Connection",
+                   !strcasecmp(request->connection, "keep-alive") ? "keep-alive" : "close"))
+        goto done;
+
+    /* Keep Cornelia's configured CORS headers, using proper CRLF endings. */
+    const char *p = ACAOrigin;
+    while (p && *p) {
+        const char *end = strchr(p, '\n');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if (len && p[len-1] == '\r') len--;
+        if (len && (socket_write_all(request, p, len) || cgi_text(request, "\r\n")))
+            goto done;
+        if (!end) break;
+        p = end + 1;
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (cgi_hop_header(names[i])) continue;
+        int skip = 0;
+        for (size_t j = 0; j < count; j++)
+            if (!strcasecmp(names[j], "Connection") &&
+                cgi_named_token(values[j], names[i])) skip = 1;
+        if (!skip && cgi_header(request, names[i], values[i])) goto done;
+    }
+    if (!has_type && !no_entity && cgi_header(request, "Content-Type", "text/plain"))
+        goto done;
+    if (can_gzip && cgi_header(request, "Vary", "Accept-Encoding")) goto done;
+    if (gzip && cgi_header(request, "Content-Encoding", "gzip")) goto done;
+    if (chunked && cgi_header(request, "Transfer-Encoding", "chunked")) goto done;
+    if (code == 205 && cgi_header(request, "Content-Length", "0")) goto done;
+    if (cgi_text(request, "\r\n")) goto done;
+    ret = stream_cgi_body(fd, request, zinit ? &zs : NULL, chunked, suppress);
+done:
+    if (zinit) deflateEnd(&zs);
+    if (ret) strcpy(request->connection, "close");
+    return ret;
+}
+
+static void cgi_error(http_request *request, const char *status) {
+    char header[256];
+    const char *body = "CGI request failed.\n";
+    strcpy(request->connection, "close");
+    int n = snprintf(header, sizeof(header),
+        "%s %s\r\nConnection: close\r\nContent-Type: text/plain\r\n"
+        "Content-Length: %zu\r\n%s\r\n",
+        !strcmp(request->httpv, "HTTP/1.1") ? "HTTP/1.1" : "HTTP/1.0",
+        status, strlen(body),
+        !strncmp(status, "405 ", 4) ? "Allow: GET, HEAD, OPTIONS\r\n" : "");
+    if (n > 0 && (size_t)n < sizeof(header) &&
+        !socket_write_all(request, header, (size_t)n) &&
+        strcmp(request->method, HTTP_HEAD))
+        cgi_text(request, body);
+}
+
+int exec_cgi(http_response *response, const char *exe_ptr) {
+    http_request *request = response->request;
+    char file_path[MAX_FILE_PATH];
+    int pipefd[2];
+    int n = snprintf(file_path, sizeof(file_path), "%s%s%s",
+                     request->virtual_path, request->path, request->file);
+    if (!exe_ptr || n < 0 || (size_t)n >= sizeof(file_path)) {
+        cgi_error(request, "500 Internal Server Error");
+        return -1;
+    }
+
+    const char *executable = !strcmp(exe_ptr, "[shell]") ? file_path : exe_ptr;
+    /* Preserve Cornelia's existing interpreter argv convention. */
+    char *argv[] = {file_path, NULL};
+
+    /* The request is already buffered by Cornelia. A temporary file provides
+     * CGI stdin with EOF and prevents a two-pipe deadlock on large POSTs.
+     */
+    size_t body_len = request->post_data && request->post_data_len > 0
+                      ? (size_t)request->post_data_len : 0;
+    FILE *input = body_len ? tmpfile() : fopen("/dev/null", "rb");
+    if (!input) {
+        cgi_error(request, "500 Internal Server Error");
+        return -1;
+    }
+    if ((body_len && (fwrite(request->post_data, 1, body_len, input) != body_len ||
+                      fflush(input) || fseek(input, 0, SEEK_SET))) || pipe(pipefd)) {
+        fclose(input);
+        cgi_error(request, "500 Internal Server Error");
+        return -1;
+    }
+
+    int input_fd = fileno(input);
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(pipefd[0]);
+        if (dup2(input_fd, STDIN_FILENO) < 0 ||
+            dup2(pipefd[1], STDOUT_FILENO) < 0) _exit(127);
+        if (input_fd > STDERR_FILENO) close(input_fd);
+        if (pipefd[1] > STDERR_FILENO) close(pipefd[1]);
+        if (request->sockfd > STDERR_FILENO) close(request->sockfd);
+        /* stderr is left separate from the HTTP response. */
+        execve(executable, argv, response->envp);
+        _exit(127);
+    }
+    fclose(input);
+    close(pipefd[1]);
+    if (pid < 0) {
+        close(pipefd[0]);
+        cgi_error(request, "500 Internal Server Error");
+        return -1;
+    }
+
+    int ret = write_chunked(pipefd[0], request, accept_encoding(request, "gzip"));
+    close(pipefd[0]);
+    if (ret) kill(pid, SIGKILL); /* Do not wait on a broken output pipe. */
+    int child_status = 0;
+    pid_t waited;
+    do { waited = waitpid(pid, &child_status, 0); } while (waited < 0 && errno == EINTR);
+    if (ret == -2) cgi_error(request, "502 Bad Gateway");
+    if (ret || (waited == pid &&
+                (!WIFEXITED(child_status) || WEXITSTATUS(child_status) != 0))) {
+        strcpy(request->connection, "close");
+        return -1;
+    }
+    return 0;
 }
 
 int write_plain_file(const http_response* response, int len, char*path, char* fil){
@@ -1373,7 +1575,7 @@ int allow_rest_path(const char* path){
 void doPut(http_response* response){
 
 	char file_path[MAX_FILE_PATH];
-	char head[1024];
+	char head[8192];
 	int r = 0;
 	FILE* fd;
 
@@ -1405,7 +1607,7 @@ void doPut(http_response* response){
 void doDelete(http_response* response){
 
         char file_path[MAX_FILE_PATH];
-        char head[1024];
+        char head[8192];
 
         if(c_debug) printf("[doDelete]\n");
 	if(!allow_rest_path(response->request->path)){
@@ -1429,7 +1631,7 @@ void doDelete(http_response* response){
 
 int doHead(http_response* response){
 
-	char buffer[1024];
+	char buffer[8192];
 
 	if(c_debug) printf("[do head]\n");
 	get_head(response, buffer, D_200_OK, 0,0);
@@ -1440,7 +1642,7 @@ int doHead(http_response* response){
 
 int doOptions(http_response* response){
 
-	char buffer[1024];
+	char buffer[8192];
 
 	if(c_debug) printf("[do options]\n");
 	get_head(response, buffer, D_204_NO_CONTENT, 1,0);
@@ -1452,7 +1654,7 @@ int doOptions(http_response* response){
 
 void exec_response(http_request *request){
 
-	char tmp[1024];
+	char tmp[8192];
 	char ext[128];
 	int auth_mode=-1;
 	char* exe_ptr;
@@ -1493,12 +1695,14 @@ void exec_response(http_request *request){
 	  }else if(strcmp(response.request->method,HTTP_DELETE)==0 &&
 		strcmp(serv_conf.allow_delete,"yes")==0){
 	   doDelete(&response);
-	  }else if(strcmp(response.request->method,HTTP_HEAD)==0){
-	   doHead(&response);
 	  }else if(strcmp(response.request->method,HTTP_OPTIONS)==0){
 	   doOptions(&response);
-	  }else if((exe_ptr=getExecutable(request->file)) || strcmp(&response.request->method[0],HTTP_POST)==0){
+	  }else if((exe_ptr=getExecutable(request->file)) != NULL){
 	    exec_cgi(&response, exe_ptr);
+	  }else if(strcmp(response.request->method,HTTP_HEAD)==0){
+	   doHead(&response);
+	  }else if(strcmp(response.request->method,HTTP_POST)==0){
+	    cgi_error(request, "405 Method Not Allowed");
 	  }else{
 	    get_head(&response,&tmp[0], D_200_OK, 0,0);
 	    socket_write(request,&tmp[0],strlen(tmp));
@@ -1639,48 +1843,35 @@ void dump_request(http_request* r){
 }
 
 char* get_header(const http_request *request, const char* header){
-
-	int n=0;
-	char *ptr;
-
-	if(c_debug) printf("[get_header %s]\n", header);
-
-	while(1){
-	 if(request->headers[n]==NULL || strstr(request->headers[n],"=")==NULL) break;
-	 if(!startsw(request->headers[n], header)){
-	   ptr = strstr(request->headers[n],"=");
-	   if(ptr!=NULL) return ptr+1;
-	   else return NULL;
-	 }
-  	 n++;
-	 if(n>50) break;
-	}
-
-	if(c_debug) printf("[exit get_header]\n");
-
- return NULL;
+    size_t len = strlen(header);
+    for (int n = 0; n < MAX_HTTP_HEADERS && request->headers[n]; n++) {
+        if (!strncasecmp(request->headers[n], header, len)) {
+            char *value = strchr(request->headers[n], '=');
+            if (value) return value + 1;
+        }
+    }
+    return NULL;
 }
 
 void parse_headers(char* buffer, http_request* request){
-
-	char* ptr;
-	int  index;
-	char name[128];
-	char value[1024];
-	char tmp[4096];
-
-	if((ptr=strstr(buffer,":"))!=NULL){
-	  index=ptr-buffer;
-	  buffer[index]='\0';
-	  strcpy(name,buffer);
-	  strcpy(value,ptr+2);
-	  sprintf(tmp,"%s=%s%c", name,value,'\0');
-	  request->headers[request->headers_len]=(char*)malloc(strlen(tmp)+2);
-	  memset(request->headers[request->headers_len],0, strlen(tmp)+2);
-	  strcpy(request->headers[request->headers_len++], tmp);
-	}
-	request->headers[request->headers_len]=NULL;
-
+    char *colon = strchr(buffer, ':');
+    if (!colon || colon == buffer || request->headers_len >= MAX_HTTP_HEADERS - 1)
+        return;
+    size_t name_len = (size_t)(colon - buffer);
+    for (size_t i = 0; i < name_len; i++)
+        if (!cgi_token_char((unsigned char)buffer[i])) return;
+    const char *value = colon + 1;
+    while (*value == ' ' || *value == '\t') value++;
+    size_t len = strlen(value);
+    while (len && (value[len-1] == ' ' || value[len-1] == '\t')) len--;
+    char *entry = malloc(name_len + len + 2);
+    if (!entry) return;
+    memcpy(entry, buffer, name_len);
+    entry[name_len] = '=';
+    memcpy(entry + name_len + 1, value, len);
+    entry[name_len + 1 + len] = '\0';
+    request->headers[request->headers_len++] = entry;
+    request->headers[request->headers_len] = NULL;
 }
 
 void parse_env(http_response* res){
@@ -1702,19 +1893,16 @@ void parse_env(http_response* res){
         n++;
     }
 
-	if(strcmp(&res->request->method[0],"POST")==0 && res->request->post_data!=NULL){
-	  res->content_length=atoi(get_header(res->request,"Content-Length="));
-	  sprintf(tmp,"CONTENT_LENGTH=%d", res->content_length);
-	  res->envp[n] = (char*)malloc(strlen(tmp)+1);
-	  strcpy(res->envp[n], tmp);
-	  n++;
-
-	  sprintf(tmp,"CONTENT_TYPE=%s", get_header(res->request,"Content-Type="));
-	  res->envp[n] = (char*)malloc(strlen(tmp)+1);
-	  strcpy(res->envp[n], tmp);
-	  strcpy(&res->content_type[0], get_header(res->request,"Content-Type="));
-	  n++;
-	}
+    if (!strcmp(res->request->method, HTTP_POST) ||
+        !strcmp(res->request->method, HTTP_PUT)) {
+        const char *type = get_header(res->request, "Content-Type=");
+        snprintf(tmp, sizeof(tmp), "CONTENT_LENGTH=%d", res->request->post_data_len);
+        res->envp[n++] = strdup(tmp);
+        if (type) {
+            snprintf(tmp, sizeof(tmp), "CONTENT_TYPE=%s", type);
+            res->envp[n++] = strdup(tmp);
+        }
+    }
 
 	sprintf(tmp,"QUERY_STRING=%s",&res->request->query_string[0]);
 	res->envp[n] = (char*)malloc(strlen(tmp)+1);
@@ -1788,27 +1976,20 @@ void parse_env(http_response* res){
 }
 
 int read_post_data(http_request *request, unsigned int len){
-
-	if(c_debug) printf("[read_post_data]\n");
-	int r = 0;
-	unsigned int n = 0;
-	unsigned int m_len = len<serv_conf.max_post_data?len:serv_conf.max_post_data;
-	char buff[2];
-
-	if(len>serv_conf.max_post_data){
-	  return -1;
-	}
-
-	request->post_data = malloc(m_len);
-	memset(request->post_data, 0, m_len);
-	while((r=socket_read(request, &buff[0], 1))){
-	  request->post_data[n++]=buff[0];
-	  if(n>=m_len) break;
-	}
-	request->post_data_len=n;
-	if(c_debug) printf("[read_post_data:%d]\n",n);
-
-   return n;
+    if (len > serv_conf.max_post_data || len > INT_MAX) return -1;
+    request->post_data_len = 0;
+    if (!len) return 0;
+    request->post_data = malloc(len);
+    if (!request->post_data) return -1;
+    while ((unsigned int)request->post_data_len < len) {
+        int r = socket_read(request,
+            (char *)request->post_data + request->post_data_len,
+            (int)(len - (unsigned int)request->post_data_len));
+        if (r < 0 && errno == EINTR && request->cSSL == NULL) continue;
+        if (r <= 0) return -1;
+        request->post_data_len += r;
+    }
+    return request->post_data_len;
 }
 
 virtual_host* get_virtual_host(char* host){
@@ -1860,7 +2041,6 @@ int exec_request(int sockfd, char* clientIP, void* cSSL){
 	int r=0;
 	char buffer[2048];
 	char tmp[4096];
-	int n = 0;
 	char* ptr;
 	char* host;
 	int ret = CONN_CLOSE;
@@ -1911,7 +2091,6 @@ int exec_request(int sockfd, char* clientIP, void* cSSL){
 		break;
 	 }
 	 parse_headers(buffer,&request);
-	 n++;
 	}
 	if(dump_req) dump_request(&request);
 
@@ -1953,18 +2132,20 @@ int exec_request(int sockfd, char* clientIP, void* cSSL){
 	}
 	if(c_debug) printf("[exit default page]\n");
 
-	if(get_header(&request, "Connection=")!=NULL){
-		strcpy(&request.connection[0],
-		get_header(&request, "Connection="));
-	}else{
-		strcpy(&request.connection[0],"Close");
-	}
+    const char *connection = get_header(&request, "Connection=");
+    strcpy(request.connection, connection &&
+           !cgi_named_token(connection, "close") &&
+           cgi_named_token(connection, "keep-alive") ? "keep-alive" : "close");
 
 	if(c_debug) printf("[exit connection]\n");
 
 	if(strcmp(&request.method[0],HTTP_POST)==0 || strcmp(&request.method[0],HTTP_PUT)==0){
 	 if((ptr = get_header(&request,"Content-Length="))!=NULL){
-	  if(read_post_data(&request, atoi(ptr))==-1){
+	  char *end;
+          errno = 0;
+          unsigned long body_len = strtoul(ptr, &end, 10);
+          if (*ptr < '0' || *ptr > '9' || *end || errno == ERANGE ||
+              body_len > INT_MAX || read_post_data(&request, (unsigned int)body_len) < 0){
 	   send_internal_error2(&request);
 	   free_request(&request);
 	   return CONN_CLOSE;
@@ -1974,7 +2155,6 @@ int exec_request(int sockfd, char* clientIP, void* cSSL){
 
 	if(c_debug) printf("exit [content-length]\n");
 
-	request.headers_len=n-1;
 	exec_response(&request);
 	if(c_debug) printf("exit [exec_response]\n");
 
@@ -1986,19 +2166,55 @@ int exec_request(int sockfd, char* clientIP, void* cSSL){
  return ret;
 }
 
-int accept_encoding(const http_request* request, const char* enc){
+/* RFC quality values are 0..1 with at most three decimal digits. */
+static int encoding_quality(const char *p, const char *end) {
+    while (p < end && (*p == ' ' || *p == '\t')) p++;
+    if (p == end) return 1000;
+    if (*p++ != ';') return 0;
+    while (p < end && (*p == ' ' || *p == '\t')) p++;
+    if (p == end || (*p != 'q' && *p != 'Q')) return 0;
+    p++;
+    while (p < end && (*p == ' ' || *p == '\t')) p++;
+    if (p == end || *p++ != '=') return 0;
+    while (p < end && (*p == ' ' || *p == '\t')) p++;
+    if (p == end || (*p != '0' && *p != '1')) return 0;
+    int q = (*p++ - '0') * 1000;
+    if (p < end && *p == '.') {
+        p++;
+        int place = 100;
+        while (p < end && *p >= '0' && *p <= '9') {
+            if (!place || (q >= 1000 && *p != '0')) return 0;
+            q += (*p++ - '0') * place;
+            place /= 10;
+        }
+    }
+    while (p < end && (*p == ' ' || *p == '\t')) p++;
+    return p == end && q <= 1000 ? q : 0;
+}
 
-	int ret=0;
-	char* head = get_header(request,"Accept-Encoding=");
-
-	if(head!=NULL){
-	  ret = strstr(head,enc)!=NULL;
-	}
-	if((head=get_header(request,"Accept="))!=NULL){
-	  ret = strstr(head,ACCESS_ALL)!=NULL;
-	}
-
-  return ret;
+int accept_encoding(const http_request *request, const char *enc) {
+    int explicit_q = -1, wildcard_q = -1;
+    size_t enc_len = strlen(enc);
+    for (int i = 0; i < MAX_HTTP_HEADERS && request->headers[i]; i++) {
+        const char *p = request->headers[i];
+        if (strncasecmp(p, "Accept-Encoding=", 16)) continue;
+        p += 16;
+        while (*p) {
+            while (*p == ' ' || *p == '\t' || *p == ',') p++;
+            const char *start = p;
+            while (*p && *p != ',' && *p != ';' && *p != ' ' && *p != '\t') p++;
+            size_t len = (size_t)(p - start);
+            const char *end = p;
+            while (*end && *end != ',') end++;
+            int q = encoding_quality(p, end);
+            if (len == enc_len && !strncasecmp(start, enc, len))
+                explicit_q = explicit_q < 0 || q < explicit_q ? q : explicit_q;
+            if (len == 1 && *start == '*')
+                wildcard_q = wildcard_q < 0 || q < wildcard_q ? q : wildcard_q;
+            p = end;
+        }
+    }
+    return (explicit_q >= 0 ? explicit_q : wildcard_q) > 0;
 }
 
 int is_regular_file(const server_conf* serv, const http_request* request) {
