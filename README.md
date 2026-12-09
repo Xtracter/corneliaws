@@ -38,13 +38,12 @@ If you start bin/startup.sh from cornelia directory CORNELIA_HOME is set to pwd.
 Default HTTP port is 8080, SSL/TLS 8443 and SSL/SSL 8444. Edit this in conf/corny.conf
 
 >make (or 'make no_ssl' for http only)<br/>
->bin/startup.sh (may have to chmod 755 on *.sh files in /bin) starts http server.<br/>
->bin/startup.sh http starts http server only.<br/>
->bin/startup.sh ssl starts ssl server only. (Deprecated)<br/>
->bin/startup.sh tls starts tls server only.<br/>
->bin/startup.sh all starts http,ssl and tls server.<br/>
+>bin/cornalia.sh (may have to chmod 755 on *.sh files in /bin) starts http server.<br/>
+>bin/cornelia.sh start http starts http server only.<br/>
+>bin/cornelia.sh start tls starts http server only.<br/>
+>bin/cornelia.sh start ssl (Deprecated)<br/>
 
-The same applies to bin/shutdown.<p/>
+The same applies to bin/cornelia.sh stop<p/>
 
 If you want to be able to start Cornelia without the <i>bin/startup.sh</i> script<br/>
 and the openssl libs are not in /usr/lib, then LD_LIBRARY_PATH need to be set.<p/>
