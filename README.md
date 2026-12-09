@@ -14,7 +14,7 @@
 ******************************************************
 
 <b>Quick start:</b><br>
-Ubuntu: <i>sudo apt update
+Ubuntu: <i>sudo apt update<br>
 sudo apt install zlib1g-dev</i>
 ><b>Install gcc and make</b><br>
 ><b>git clone https://github.com/Xtracter/corneliaws</b><br>
