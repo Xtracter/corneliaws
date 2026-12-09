@@ -1,57 +1,75 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <title>Cornelia Web Server</title>
-    <style>
-                body {
-                        background-color: #000000;
-                        color: #E79F3A;
-                        font-family: Trebuchet MS;
-                }
-                a {
-                        color: #E79F3A;
-                        font-family: Trebuchet MS;
-                        font-size: 18px;
-                }
-        </style>
-    <script>
-     function exec(action) {
-       var xhttp = new XMLHttpRequest();
-       xhttp.onreadystatechange = function() {
-         if (this.readyState == 4 && this.status == 200) {
-           document.getElementById("console").innerHTML = this.responseText;
-         }
-       };
-       xhttp.open("GET", action, true);
-       xhttp.send();
-     }
-</script>
-
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CorneliaWS | Small. Fast. Furious.</title>
+<link rel="icon" type="image/svg+xml" href="images/cornelia.svg">
+<style>
+:root{--navy:#102942;--ink:#13263e;--muted:#52647a;--blue:#125e9e;--orange:#f47d19;--border:#c6d3e2;--paper:#f8fafc}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:#e8eef4;font:16px/1.5 "Segoe UI",Trebuchet MS,Arial,sans-serif;min-height:100vh;display:flex;flex-direction:column}a{color:var(--blue)}a:hover{text-decoration:none}a:focus-visible,button:focus-visible{outline:3px solid #ed871f;outline-offset:3px}button{font:inherit;cursor:pointer}
+header{background:#142d46;position:relative;color:white;overflow:hidden}
+header:before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#142d46 20%,#142d46 38%,transparent 80%),url('images/coast.jpg') right center/auto 100% no-repeat;opacity:.97}
+.head{position:relative;max-width:1480px;margin:auto;padding:28px 32px;min-height:164px;display:flex;align-items:center;gap:32px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:14px;color:#fff;text-decoration:none}.brand img{width:98px;height:auto}.brand-name{font-weight:760;font-style:italic;letter-spacing:-2px;font-size:clamp(30px,4vw,54px);line-height:1.04}.brand-name b{color:#ff8926}.subtitle{font-size:clamp(17px,2vw,24px);letter-spacing:.35px}.tagline{border-left:1px solid #ffffff50;padding-left:28px;font-size:clamp(18px,2.4vw,28px);font-weight:600;font-style:italic;text-shadow:0 2px 6px #102942}.tagline:after{content:"";display:block;width:70%;height:4px;background:var(--orange);border-radius:100% 0;transform:rotate(-4deg);margin:7px auto 0}
+main{width:min(1480px,100%);margin:0 auto;padding:24px 30px;flex:1}.layout{display:grid;grid-template-columns: minmax(0,2.5fr) minmax(245px,1fr);gap:22px}.panel{background:linear-gradient(140deg,#fff,var(--paper));border:1px solid var(--border);border-radius:15px;box-shadow:0 3px 8px #13263e0b;padding:26px}h1,h2,p{margin:0}h1{font-size:clamp(25px,3vw,36px);line-height:1.2;letter-spacing:-.8px}h2{font-size:22px;letter-spacing:-.5px;margin-bottom:12px}.lead{font-size:18px;margin-top:8px}.info{margin:22px 0;padding:13px 15px;border:1px solid #b5d8f5;background:#e4f2ff;border-radius:9px;display:flex;gap:12px;align-items:center}.info strong{color:var(--blue);font-size:22px}.modules{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+.module{display:flex;gap:14px;align-items:center;width:100%;padding:15px;border:1px solid #b5c5d6;border-radius:10px;background:linear-gradient(#fff,#eaf0f6);text-align:left;text-decoration:none;color:var(--ink);box-shadow:0 2px 3px #142d4610;transition:background .15s,transform .15s,border-color .15s}.module:hover{border-color:var(--blue);background:#e1effc;transform:translateY(-2px)}.module:active{transform:none}.module[aria-busy=true]{border-color:var(--orange)}.module b{display:block;font-size:19px;line-height:1.25}.module small{color:var(--muted);display:block;margin-top:4px;font-size:14px}.icon{width:52px;height:48px;display:grid;place-items:center;flex:none;color:var(--blue);font:700 19px/1 Consolas,monospace;background:#dceaf7;border-radius:9px}.icon.orange{color:#b95800;background:#fff0df}.icon svg{width:30px;height:30px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.about p{margin:9px 0 14px}.about ul{padding:0;list-style:none;margin:0 0 22px}.about li{padding:5px 0;display:flex;gap:10px}.about li:before{content:"✓";font-weight:900;color:#d96b0d}.about .repo{display:block;border-top:1px solid var(--border);padding-top:18px;font-weight:600}
+.console-panel{margin-top:22px}.console-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px}.console-head h2{margin:0}.clear{background:#fff;border:1px solid var(--border);border-radius:7px;padding:6px 13px;color:var(--ink)}.clear:hover{background:#e6edf5}.terminal{background:#1b2e40;border:1px solid #355978;border-radius:10px;color:#e5edf5;padding:16px 18px;font:14px/1.6 Consolas,"Courier New",monospace;min-height:120px}.terminal-meta{color:#9bc5e7;display:flex;gap:14px;flex-wrap:wrap}.terminal-meta:empty{display:none}.terminal pre{margin:6px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;font:inherit}.prompt{color:#a7df62;font-weight:bold}.ok{color:#a7df62}.error{color:#ff9e91}
+footer{background:#142d46;color:#dce6ef;padding:18px 30px;display:flex;gap:20px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:14px}footer a{color:white}footer span{white-space:normal}
+@media(min-width:1200px){header:before{background-size:auto,auto 138%;background-position:center,right 35%;background-image:linear-gradient(90deg,#142d46 20%,#142d46 40%,transparent 79%),url('images/coast.jpg')}}
+@media(max-width:850px){.layout{grid-template-columns:1fr}.head{gap:15px}.tagline{border:0;padding:0}.about ul{display:grid;grid-template-columns:repeat(2,1fr);gap:0 12px}}
+@media(max-width:540px){main{padding:15px}.panel{padding:17px}.modules{grid-template-columns:1fr}.head{padding:22px 16px}.brand img{width:65px}.tagline{font-size:18px}.about ul{grid-template-columns:1fr}footer{padding:16px}.module{padding:12px}.info{align-items:flex-start}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
 </head>
-
 <body>
-<center>
-<p>&nbsp;</p>
-<div>
-<a href="http://crazedout.com"><img src="images/cos.png" width="100" border="0"/></a>
-<div>
-<img src="images/corn2.png"/>
-<p>
-<div>
-<p>If you have followed the <a href="https://github.com/Xtracter/corneliaws/blob/master/README.md">README</a> instructions - all of this should work.</p>
-<table>
-<tr><td><a href="javascript:exec('/cgi-bin/test.cgi')">test.cgi</a></td></tr>
-<tr><td><a href="javascript:exec('test.pl')">test.pl</a></td></tr>
-<tr><td><a href="javascript:exec('test.php')">test.php</a></td></tr>
-<tr><td><a href="javascript:exec('test.jspz')">test.jspz</a></td></tr>
-<tr><td><a href="upload.html">test file upload</a></td></tr>
-<tr><td><a href="/rest">Drag and Drop</a></td></tr>
-</table>
-<p>
-<a href="mailto:info@crazedout.com">info@crazedout.com</a>
-<p/>
-<span id="console"></span>
-</center>
+<header><div class="head">
+<a class="brand" href="./" aria-label="CorneliaWS home"><img src="images/cornelia.svg" alt=""><div><div class="brand-name">Cornelia<b>WS</b></div><div class="subtitle">Cornelia Web Server</div></div></a>
+<div class="tagline">Small. Fast. Furious.</div>
+</div></header>
+<main>
+<div class="layout">
+<section class="panel">
+<h1>Welcome to CorneliaWS</h1>
+<p class="lead">A lightweight, high-performance web server written in C99.</p>
+<div class="info"><strong aria-hidden="true">ⓘ</strong><span>If you have followed the <a href="https://github.com/Xtracter/corneliaws/blob/master/README.md">README</a> instructions — all of this should work.</span></div>
+<h2> &lt;/&gt; Test modules</h2>
+<div class="modules">
+<button class="module" data-action="/cgi-bin/test.cgi"><span class="icon" aria-hidden="true">&gt;_</span><span><b>test.cgi</b><small>Run CGI script</small></span></button>
+<button class="module" data-action="test.pl"><span class="icon orange" aria-hidden="true">PL</span><span><b>test.pl</b><small>Run Perl script</small></span></button>
+<button class="module" data-action="test.php"><span class="icon" aria-hidden="true">php</span><span><b>test.php</b><small>Run PHP script</small></span></button>
+<button class="module" data-action="test.jspz"><span class="icon orange" aria-hidden="true">JSP</span><span><b>test.jspz</b><small>Run JSPZ script</small></span></button>
+<a class="module" href="upload.html"><span class="icon orange" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 16v4h18v-4M12 16V3m-6 6 6-6 6 6"/></svg></span><span><b>Test file upload</b><small>Upload a file to the server</small></span></a>
+<a class="module" href="/rest"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3" stroke-dasharray="3 3"/><path d="M12 6v11m-5-5 5 5 5-5"/></svg></span><span><b>Drag and Drop</b><small>REST file upload</small></span></a>
+</div>
+</section>
+<aside class="panel about"><h2>ⓘ About CorneliaWS</h2><p>A small and fast web server with support for:</p><ul><li>CGI, Perl, PHP and JSPZ</li><li>File upload and REST</li><li>HTTP, SSL/TLS</li><li>Easy configuration</li><li>Written in ANSI C (C99)</li></ul><a class="repo" href="https://github.com/Xtracter/corneliaws">View on GitHub ↗</a></aside>
+</div>
+<section class="panel console-panel" aria-labelledby="console-title">
+<div class="console-head"><h2 id="console-title">Console output</h2><button class="clear" id="clear" type="button">Clear</button></div>
+<div class="terminal" role="status" aria-live="polite"><div class="terminal-meta" id="meta"></div><pre id="console"><span class="prompt">❯ </span>Select a test above to run...</pre></div>
+</section>
+</main>
+<footer><a href="mailto:info@crazedout.com">✉ info@crazedout.com</a><span>CorneliaWS — Small. Fast. Furious.</span><a href="http://crazedout.com">© CrazedOutSoft / Fredrik Roos</a></footer>
+<script>
+(function(){
+"use strict";
+var output=document.getElementById("console"),meta=document.getElementById("meta"),active=null,selected=null;
+function resetActive(){if(active){var old=active;active=null;old.abort();}if(selected){selected.removeAttribute("aria-busy");selected=null;}}
+function exec(action,button){
+ resetActive();
+ var request=new XMLHttpRequest(),start=performance.now();
+ active=request;selected=button;button.setAttribute("aria-busy","true");
+ meta.className="terminal-meta";meta.textContent="GET "+action+" · Running…";output.textContent="Waiting for server response…";
+ function finish(message,success){if(active!==request)return;var ms=Math.round(performance.now()-start);meta.className="terminal-meta "+(success?"ok":"error");meta.textContent="GET "+action+" · "+message+" · "+ms+" ms";active=null;button.removeAttribute("aria-busy");selected=null;}
+ request.onload=function(){if(active!==request)return;output.textContent=request.responseText||"(Empty response body)";finish("HTTP "+request.status+(request.statusText?" "+request.statusText:""),request.status>=200&&request.status<300);};
+ request.onerror=function(){if(active!==request)return;output.textContent="Could not connect to the server.";finish("Network error",false);};
+ request.ontimeout=function(){if(active!==request)return;output.textContent="The server did not respond within 30 seconds.";finish("Timeout",false);};
+ try{request.open("GET",action,true);request.timeout=30000;request.send();}catch(e){output.textContent=e.message;finish("Request failed",false);}
+}
+ document.querySelectorAll("[data-action]").forEach(function(button){button.addEventListener("click",function(){exec(button.getAttribute("data-action"),button);});});
+ document.getElementById("clear").addEventListener("click",function(){resetActive();meta.textContent="";output.textContent="❯ Select a test above to run...";});
+})();
+</script>
 </body>
 </html>
-

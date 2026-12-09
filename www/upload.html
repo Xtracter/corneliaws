@@ -1,37 +1,86 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <title>Cornelia Web Server</title>
-    <style>
-                body {
-                        background-color: #000000;
-                        color: #E79F3A;
-                        font-family: Trebuchet MS;
-                }
-                a {
-                        color: #E79F3A;
-                        font-family: Trebuchet MS;
-                        font-size: 18px;
-                }
-        </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>File Upload | CorneliaWS</title>
+<link rel="icon" href="images/cornelia.svg" type="image/svg+xml">
+<style>
+* { box-sizing: border-box; }
+:root { --navy:#142c45; --blue:#1769aa; --orange:#f58a20; --muted:#60748a; }
+body { margin:0; min-height:100vh; display:flex; flex-direction:column; background:#eef2f6; color:var(--navy); font-family:'Segoe UI',Arial,sans-serif; }
+header { background:linear-gradient(90deg,#10283ff5 0%,#10283fc9 45%,#10283f20 100%),url('images/coast.jpg') center right/cover; color:white; padding:32px max(24px,calc((100% - 1100px)/2)); }
+.brand { display:flex; align-items:center; gap:20px; flex-wrap:wrap; }
+.brand img { width:76px; height:76px; object-fit:contain; }
+.brand h1 { font-size:clamp(30px,5vw,48px); margin:0; letter-spacing:-2px; font-style:italic; }
+.brand h1 span { color:var(--orange); }
+.brand p { margin:4px 0; font-size:17px; }
+.tagline { font-style:italic; margin:18px 0 0; color:#fbd0a0; }
+main { width:min(820px,calc(100% - 32px)); margin:32px auto; flex:1; }
+a { color:var(--blue); }
+.back { display:inline-block; text-decoration:none; font-weight:600; margin-bottom:18px; }
+.panel { background:white; border:1px solid #d5dfe9; border-radius:16px; padding:clamp(20px,4vw,36px); box-shadow:0 5px 20px #142c450b; }
+h2 { margin:0 0 8px; font-size:28px; } .intro { color:var(--muted); line-height:1.6; margin:0 0 24px; }
+.drop { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:12px; min-height:220px; border:2px dashed #9cb6cf; border-radius:12px; padding:24px; background:#f5f9fd; transition:background .15s,border-color .15s; cursor:pointer; }
+.drop.active,.drop:hover,.drop:focus-within { background:#e9f4ff; border-color:var(--blue); }
+.drop svg { width:52px; height:52px; color:var(--orange); }
+.drop strong { font-size:19px; } .drop small { color:var(--muted); }
+input[type=file] { max-width:100%; font:inherit; color:var(--navy); }
+input::file-selector-button { border:1px solid #a9bfd5; border-radius:7px; background:white; color:var(--blue); padding:9px 14px; margin-right:10px; cursor:pointer; font:inherit; }
+.details { margin:18px 0; padding:14px; background:#eef3f8; border-radius:8px; overflow-wrap:anywhere; font-size:14px; }
+.actions { display:flex; gap:12px; flex-wrap:wrap; }
+button { font:600 15px 'Segoe UI',Arial,sans-serif; border-radius:8px; padding:12px 22px; cursor:pointer; border:1px solid #bdcad7; background:white; color:var(--navy); }
+button[type=submit] { background:var(--orange); color:#17283b; border-color:var(--orange); } button[type=submit]:hover { background:#ffab50; } button:disabled { opacity:.55; cursor:not-allowed; }
+.info { margin-top:24px; border-left:3px solid var(--blue); background:#edf6ff; padding:16px; border-radius:4px; font-size:14px; line-height:1.7; }
+code { font-family:Consolas,monospace; overflow-wrap:anywhere; }
+footer { background:var(--navy); color:#dce7f1; padding:22px; text-align:center; font-size:14px; line-height:1.8; } footer a { color:#fff; }
+:focus-visible { outline:3px solid #2878c4; outline-offset:3px; }
+</style>
 </head>
 <body>
-<center>
-<div style="text-align: center>
-<div>
-<a href="http://crazedout.com"><img src="images/cos.png" width="100" border="0"/></a>
-<div>
-<p>
-File will be uploaded to www/uploads. Config <i>server.max_post_data</i> handles max file size.
-</p>
-<p>&nbsp;</p>
-<form action="uploader.php" method="post" enctype="multipart/form-data">
-  Select image to upload:
-  <input type="file" name="fileToUpload" id="fileToUpload"><p>&nbsp;</p>
-  <input type="submit" value="Upload Image" name="submit">
+<header><div class="brand"><img src="images/cornelia.svg" alt="CorneliaWS logo"><div><h1>Cornelia<span>WS</span></h1><p>Cornelia Web Server</p></div></div><p class="tagline">Small. Fast. Furious.</p></header>
+<main>
+<a class="back" href="index.html">&larr; Back to test modules</a>
+<section class="panel">
+<h2>File upload</h2><p class="intro">Test multipart file uploads on your Cornelia Web Server.</p>
+<form action="uploader.php" method="post" enctype="multipart/form-data" id="uploadForm">
+<label class="drop" id="dropZone" for="fileToUpload">
+<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 34H10a8 8 0 0 1-1-16 15 15 0 0 1 29-1 9 9 0 0 1 0 18h-3M24 39V20m-8 8 8-8 8 8"/></svg>
+<strong>Drag and drop your file here</strong><small>or browse for a file on your computer</small>
+<input type="file" name="fileToUpload" id="fileToUpload" required>
+</label>
+<div class="details" id="fileDetails" aria-live="polite">No file selected.</div>
+<div class="actions"><button type="submit" name="submit" value="Upload Image">Upload file &rarr;</button><button type="reset">Clear selection</button></div>
 </form>
-</div>
-</center>
+<div class="info"><strong>Server configuration</strong><br>Destination: <code>www/uploads</code><br>Maximum upload size is controlled by <code>server.max_post_data</code>.</div>
+</section>
+</main>
+<footer><a href="http://crazedout.com">CrazedOutSoft</a> &nbsp; | &nbsp; <a href="mailto:info@crazedout.com">info@crazedout.com</a><br>CorneliaWS &mdash; Small. Fast. Furious.</footer>
+<script>
+const input = document.getElementById('fileToUpload');
+const zone = document.getElementById('dropZone');
+const details = document.getElementById('fileDetails');
+const form = document.getElementById('uploadForm');
+function showFile() {
+    const file = input.files[0];
+    details.textContent = file ? file.name + ' — ' + file.size.toLocaleString() + ' bytes' : 'No file selected.';
+}
+input.addEventListener('change', showFile);
+zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('active'); });
+zone.addEventListener('dragleave', () => zone.classList.remove('active'));
+zone.addEventListener('drop', e => {
+    e.preventDefault(); zone.classList.remove('active');
+    if (!e.dataTransfer.files.length) return;
+    try {
+        const transfer = new DataTransfer();
+        transfer.items.add(e.dataTransfer.files[0]);
+        input.files = transfer.files;
+        showFile();
+    } catch (error) {
+        details.textContent = 'Please use the file picker to select your file.';
+    }
+});
+form.addEventListener('reset', () => { details.textContent = 'No file selected.'; });
+</script>
 </body>
 </html>
-
