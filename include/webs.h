@@ -19,11 +19,11 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE S
 OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */
 
-#ifndef _WEBS_CONF_
-#define _WEBS_CONF_
+#ifndef CORNELIA_WEBS_H
+#define CORNELIA_WEBS_H
 
-#define ORG_SERVER_NAME "Cornelia"
-#define ORG_SERVER_VERSION "1.3"
+#define ORG_SERVER_NAME "CorneliaWS"
+#define ORG_SERVER_VERSION "2.0"
 
 #define MAX_WWW_ROOT		256
 #define MAX_WORK_DIR		1024
@@ -250,13 +250,6 @@ int   accept_encoding(const http_request* request, const char* enc);
 //void  usleep(unsigned long);
 int   compress_stream(const unsigned char *input, size_t input_len,
                     unsigned char *output, size_t *output_len);
-int getnameinfo(socklen_t hostlen, socklen_t servlen;
-                       const struct sockaddr *restrict addr, socklen_t addrlen,
-                       char host[],
-                       socklen_t hostlen,
-                       char serv[],
-                       socklen_t servlen,
-                       int flags);
 
 
 #endif
