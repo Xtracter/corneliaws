@@ -199,10 +199,10 @@ void read_server_conf(FILE* fd, server_conf* serv){
 	 sprintf(&serv->cert_key[0],"%s/%s", chome, ptr+17);
 	}
 	else if((ptr=strstr(buffer, "server.tls.certcrt="))!=NULL){
-	 sprintf(&serv->certcrt[0],"%s/%s", chome, ptr+19);
+	 sprintf(&serv->certcrt[0],"%s", ptr+19);
 	}
 	else if((ptr=strstr(buffer, "server.tls.keycrt="))!=NULL){
-	 sprintf(&serv->keycrt[0],"%s/%s", chome, ptr+18);
+	 sprintf(&serv->keycrt[0],"%s", ptr+18);
 	}
 	else if((ptr=strstr(buffer, "server.name="))!=NULL){
 	 sprintf(&serv->server_name[0],"%s", ptr+12);
