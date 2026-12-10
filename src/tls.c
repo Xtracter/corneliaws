@@ -162,6 +162,12 @@ static void handle_tls_client(int client, SSL_CTX *ctx,
         perror("TLS client timeout");
         return;
     }
+    /* The worker uses blocking SSL_read/SSL_write with socket timeouts. */
+    int flags = fcntl(client, F_GETFL, 0);
+    if (flags < 0 || fcntl(client, F_SETFL, flags & ~O_NONBLOCK) < 0) {
+        perror("TLS client blocking mode");
+        return;
+    }
     SSL *ssl = SSL_new(ctx);
     if (!ssl) {
         ERR_print_errors_fp(stderr);
@@ -172,6 +178,7 @@ static void handle_tls_client(int client, SSL_CTX *ctx,
         SSL_free(ssl);
         return;
     }
+    SSL_set_mode(ssl, SSL_MODE_AUTO_RETRY);
     int result = SSL_accept(ssl);
     if (result != 1) {
         int error = SSL_get_error(ssl, result);
@@ -180,13 +187,7 @@ static void handle_tls_client(int client, SSL_CTX *ctx,
         SSL_free(ssl);
         return;
     }
-    tv.tv_sec = conf->keep_alive_timeout / 1000000;
-    tv.tv_usec = conf->keep_alive_timeout % 1000000;
-    if (setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0) {
-        perror("TLS keep-alive timeout");
-        SSL_free(ssl);
-        return;
-    }
+    (void)conf; /* HTTP and TLS use the same receive timeout in handle_request. */
     handle_request(client, cip, ssl);
     SSL_shutdown(ssl);
     SSL_free(ssl);

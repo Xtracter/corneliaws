@@ -36,6 +36,10 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include <strings.h>
 #include <limits.h>
 #include <zlib.h>
+#ifndef NO_SSL
+#include <openssl/ssl.h>
+#include <openssl/err.h>
+#endif
 
 #define SA struct sockaddr
 #define AUTH_REQUEST_SENT		0
@@ -646,178 +650,133 @@ int get_file_size(const http_request* request){
 return size;
 }
 
+/* Both transports use the socket receive timeout. SSL_read also consumes
+ * already decrypted bytes; polling the raw TLS socket can miss those bytes.
+ * 0 means an empty HTTP line; -1 means EOF, timeout or malformed line. */
+static int read_http_line(const http_request* request, char* buffer, int len){
+    int n = 0;
+    char c;
+    if (len < 2) return -1;
+    buffer[0] = '\0';
+    for (;;) {
+        int r = socket_read(request, &c, 1);
+        if (r != 1) return -1;
+        if (c == '\r') {
+            if (socket_read(request, &c, 1) != 1 || c != '\n') return -1;
+            buffer[n] = '\0';
+            return n;
+        }
+        if (c == '\n') {
+            buffer[n] = '\0';
+            return n;
+        }
+        if (n >= len - 1 || c == '\0') return -1;
+        buffer[n++] = c;
+    }
+}
+
 int readline_ssl(const http_request* request, char* buffer, int len){
-
-        char sb[2];
-        int n = 0;
-        char c = 0;
-	int r=0;
-
-          while((r=socket_read(request,&sb[0],1))>0 && n<len-1){
-	   printf("%c",sb[0]);
-	   if(r==-1) {
-	    return -1;
-	   }
-           c = sb[0];
-           if(c=='\r') continue;
-             if(c == '\n'){
-             buffer[n] = '\0';
-             break;
-            }
-            buffer[n++] = c;
-          }
-	  if(n==0) buffer[0]='\0';
-
- return n;
+    return read_http_line(request, buffer, len);
 }
 
 int readline(const http_request* request, char* buffer, int len){
-
-        char sb[2];
-        int n = 0;
-        char c = 0;
-	int r=0;
-
-	struct pollfd fd;
-	int ret;
-
-	if(request->cSSL!=NULL){
-	  return readline_ssl(request, buffer, len);
-	}
-
-	fd.fd = request->sockfd;
-	fd.events = POLLIN;
-	ret = poll(&fd, 1, (serv_conf.keep_alive_timeout/1000));
-
-	switch (ret) {
-    	  case -1:
-	  case 0:
-          return -1; // Socket timed out.
-      	default:
-
-          while((r=socket_read(request,&sb[0],1))>0 && n<len-1){
-	   if(r==-1) return -1;
-           c = sb[0];
-           if(c=='\r') continue;
-             if(c == '\n'){
-             buffer[n] = '\0';
-             break;
-            }
-            buffer[n++] = c;
-          }
-	  if(n==0) buffer[0]='\0';
-
-          break;
-	}
-
- return n;
+    return read_http_line(request, buffer, len);
 }
 
-
 int socket_read(const http_request* request, char* buffer, int len){
-
-	int r = 0;
-	if(request->cSSL==NULL){
-	  r=read(request->sockfd, buffer, len);
-	}else{
-	  #ifndef NO_SSL
-	  r=ssl_read(request->cSSL, buffer, len);
-	  #endif
-	}
-
-  return r;
+    if (request->cSSL == NULL) {
+        int r;
+        do { r = read(request->sockfd, buffer, len); } while (r < 0 && errno == EINTR);
+        return r;
+    }
+#ifndef NO_SSL
+    SSL *ssl = (SSL *)request->cSSL;
+    for (;;) {
+        ERR_clear_error();
+        errno = 0;
+        int r = SSL_read(ssl, buffer, len);
+        if (r > 0) return r;
+        int err = SSL_get_error(ssl, r);
+        if (err == SSL_ERROR_ZERO_RETURN) return 0;
+        if (err == SSL_ERROR_SYSCALL && errno == EINTR) continue;
+        /* WANT_READ/WRITE on these blocking sockets indicates a timeout.
+         * Do not spin or treat it as the end of the HTTP headers. */
+        return -1;
+    }
+#else
+    return -1;
+#endif
 }
 
 int socket_write(const http_request* request, const char* buffer, int len){
+    int sent = 0;
+    while (sent < len) {
+        int r;
+        if (request->cSSL == NULL) {
+            r = write(request->sockfd, buffer + sent, len - sent);
+            if (r < 0 && errno == EINTR) continue;
+        } else {
+#ifndef NO_SSL
+            SSL *ssl = (SSL *)request->cSSL;
+            ERR_clear_error();
+            errno = 0;
+            r = SSL_write(ssl, buffer + sent, len - sent);
+            if (r <= 0) {
+                int err = SSL_get_error(ssl, r);
+                if (err == SSL_ERROR_SYSCALL && errno == EINTR) continue;
+                return -1;
+            }
+#else
+            return -1;
+#endif
+        }
+        if (r <= 0) return -1;
+        sent += r;
+    }
+    return sent;
+}
 
-	int r = 0;
-	if(request->cSSL==NULL){
-	  r=write(request->sockfd, buffer, len);
-	}else{
-	 #ifndef NO_SSL
-	 r=ssl_write(request->cSSL, buffer, len);
-	 #endif
-	}
-
-  return r;
+/* Error replies are fully framed but deliberately terminate persistence. */
+static void send_error_page(http_response* response, char* code, const char* body){
+    char buffer[8192];
+    strcpy(response->request->connection, "close");
+    response->content_length = strlen(body);
+    strcpy(response->content_type, "text/html");
+    get_head(response, buffer, code, 0, 0);
+    strcat(buffer, "\r\n");
+    if (socket_write(response->request, buffer, strlen(buffer)) < 0) return;
+    if (strcmp(response->request->method, HTTP_HEAD))
+        socket_write(response->request, body, response->content_length);
 }
 
 void send_bad_request(http_response* response, char* code){
-	if(c_debug) printf("[send bad request]\n");
-     	char buffer[8192];
-	response->content_length=strlen(bad_request);
-	strcpy(&response->content_type[0],"text/html");
-        get_head(response, &buffer[0], code,0,0);
-	socket_write(response->request, &buffer[0], strlen(&buffer[0]));
-	socket_write(response->request,"\r\n",2);
-        socket_write(response->request, bad_request, strlen(bad_request));
-	socket_write(response->request, "\n\n",2);
+    send_error_page(response, code, bad_request);
 }
 
 void send_bad_request2(http_request* request){
-
-	if(c_debug) printf("[send bad request 2]\n");
-        char buffer[8192];
-        http_response response;
-        response.request=request;
-        response.content_length=strlen(bad_request);
-        strcpy(&response.content_type[0],"text/html");
-        get_head(&response, &buffer[0], D_404_NOT_FOUND,0,0);
-
-        socket_write(request, &buffer[0], strlen(&buffer[0]));
-        socket_write(request,"\r\n",2);
-        socket_write(request, bad_request, strlen(bad_request));
-	socket_write(request, "\n\n",2);
-
+    http_response response;
+    memset(&response, 0, sizeof(response));
+    response.request = request;
+    send_error_page(&response, D_404_NOT_FOUND, bad_request);
 }
 
-
 void send_forbidden(http_request* request){
-
-	if(c_debug) printf("[send forbidden]\n");
-
-     	char buffer[8192];
-	http_response response;
-	response.request=request;
-        response.content_length=strlen(forbidden);
-        strcpy(&response.content_type[0],"text/html");
-        get_head(&response, &buffer[0], D_400_FORBIDDEN,0,0);
-	socket_write(request, &buffer[0], strlen(&buffer[0]));
-        socket_write(request,"\r\n",2);
-        socket_write(request, forbidden, strlen(forbidden));
-	socket_write(request, "\n\n",2);
-
+    http_response response;
+    memset(&response, 0, sizeof(response));
+    response.request = request;
+    send_error_page(&response, D_400_FORBIDDEN, forbidden);
 }
 
 void send_internal_error(http_response* response){
-
-	if(c_debug) printf("[send internal error]\n");
-     	char buffer[8192];
-        response->content_length=strlen(internal_server_error);
-        strcpy(&response->content_type[0],"text/html");
-        get_head(response, &buffer[0], D_500_INTERNAL_SERVER_ERROR, 0,0);
-        socket_write(response->request, &buffer[0], strlen(&buffer[0]));
-        socket_write(response->request,"\r\n",2);
-        socket_write(response->request, internal_server_error, strlen(internal_server_error));
-	socket_write(response->request, "\n\n",2);
+    send_error_page(response, D_500_INTERNAL_SERVER_ERROR, internal_server_error);
 }
-
 
 void send_internal_error2(http_request* request){
-
-	if(c_debug) printf("[send internal error 2]\n");
-     	char buffer[8192];
-	http_response response;
-	response.request=request;
-        response.content_length=strlen(forbidden);
-        strcpy(response.content_type,"text/html");
-        get_head(&response, buffer, D_500_INTERNAL_SERVER_ERROR, 0,0);
-        socket_write(response.request, &buffer[0], strlen(&buffer[0]));
-        socket_write(response.request,"\r\n",2);
-        socket_write(response.request, internal_server_error, strlen(internal_server_error));
-	socket_write(response.request, "\n\n",2);
+    http_response response;
+    memset(&response, 0, sizeof(response));
+    response.request = request;
+    send_error_page(&response, D_500_INTERNAL_SERVER_ERROR, internal_server_error);
 }
-
 
 void list_dir (const char* dir, char* buffer) {
 
@@ -982,11 +941,11 @@ char* get_head(http_response* response, char* head, char* code, int skipcl, int 
 
 	get_formated_date(date,64);
 
-	sprintf(tmp,"%s %s\n", response->request->httpv, code);
+	sprintf(tmp,"%s %s\r\n", response->request->httpv, code);
 	strcat(head,tmp);
-	sprintf(tmp,"Server: %s\n", &serv_conf.server_name[0]);
+	sprintf(tmp,"Server: %s\r\n", &serv_conf.server_name[0]);
 	strcat(head,tmp);
-	sprintf(tmp,"Date: %s\n", date);
+	sprintf(tmp,"Date: %s\r\n", date);
 	strcat(head,tmp);
 	sprintf(tmp,"Allow: %s,%s,%s,%s", HTTP_GET,HTTP_HEAD,HTTP_POST,HTTP_OPTIONS);
 	if(strcmp(serv_conf.allow_put,"yes")==0) {
@@ -1001,21 +960,31 @@ char* get_head(http_response* response, char* head, char* code, int skipcl, int 
 	  strcat(tmp,",");
 	  strcat(tmp, HTTP_DELETE);
 	}
-	strcat(tmp,"\n");
+	strcat(tmp,"\r\n");
 	strcat(head,tmp);
-	if(strlen(ACAOrigin)>0){
-	  sprintf(tmp,"%s", ACAOrigin);
-	  strcat(head,tmp);
-	}
+	if (ACAOrigin) {
+        const char *p = ACAOrigin;
+        while (*p) {
+            const char *end = strchr(p, '\n');
+            size_t len = end ? (size_t)(end - p) : strlen(p);
+            if (len && p[len - 1] == '\r') len--;
+            if (len) {
+                strncat(head, p, len);
+                strcat(head, "\r\n");
+            }
+            if (!end) break;
+            p = end + 1;
+        }
+    }
 	if(!skipct){
-	  sprintf(tmp,"%s: %s\n", "Content-Type", &response->content_type[0]);
+	  sprintf(tmp,"%s: %s\r\n", "Content-Type", &response->content_type[0]);
 	  strcat(head,tmp);
 	}
 	if(!skipcl){
-	  sprintf(tmp,"%s: %d\n", "Content-Length", response->content_length);
+	  sprintf(tmp,"%s: %d\r\n", "Content-Length", response->content_length);
 	  strcat(head,tmp);
 	}
-	sprintf(tmp,"%s: %s\n", "Connection", &response->request->connection[0]);
+	sprintf(tmp,"%s: %s\r\n", "Connection", response->request->connection[0] ? response->request->connection : "close");
 	strcat(head,tmp);
 
  return head;
@@ -1366,51 +1335,29 @@ int exec_cgi(http_response *response, const char *exe_ptr) {
     return 0;
 }
 
-int write_plain_file(const http_response* response, int len, char*path, char* fil){
-
-	FILE *fd;
-	char* enc = "Content-Encoding: gzip\n";
-	size_t size = 16384;
-	int r=0;
-	char file[2048];
-	unsigned char zoutput[size];
-	int z = 0;
-	unsigned char tmp[size+1];
-
-	int gzip = 0; //accept_encoding(response->request,"gzip"); - gzip/chunked malfunctions at this time.
-
-	if(gzip){
-	  socket_write(response->request,enc,strlen(enc));
-	}
-	socket_write(response->request,"\n",1);
-
-	memset(file,0,2048);
-	memset(tmp,0,size+1);
-	memset(zoutput,0,size);
-
-	sprintf(file,"%s%s%s", &response->request->virtual_path[0], path, fil);
-	if(c_debug) printf("%s:%d\n",file,len);
-
-	int n = 0;
-	if((fd=fopen(file,"rb"))!=NULL){
-	  while((r=fread(tmp, 1, size, fd))>0){
-	    if(gzip){
-	      z=compress_stream(tmp,r,zoutput,&size);
-	      ((void)z);
-	      r=socket_write(response->request, (char*)zoutput,size);
-	    }else{
-	      socket_write(response->request, (char*)tmp, r);
-	    }
-	    n+=r;
-	  }
-	  if(n!=len) fprintf(stderr,"Bytes read: %d are less than content-length: %d\n", n, len);
-	  fclose(fd);
-	}else{
-	  fprintf(stderr,"Bad file: %s%s\n", path, file);
-	  return -1;
-	}
-
- return 0;
+int write_plain_file(const http_response* response, int len, char* path, char* fil){
+    char file[MAX_FILE_PATH];
+    unsigned char buffer[16384];
+    int n = snprintf(file, sizeof(file), "%s%s%s", response->request->virtual_path, path, fil);
+    if (n < 0 || (size_t)n >= sizeof(file) || len < 0) return -1;
+    FILE *fd = fopen(file, "rb");
+    if (!fd) return -1;
+    /* get_head has already written the advertised length. Never transmit
+     * more than that length, even if the file grows during the response. */
+    int remaining = len;
+    int result = -1;
+    if (socket_write(response->request, "\r\n", 2) != 2) goto done;
+    while (remaining > 0) {
+        size_t want = (size_t)remaining < sizeof(buffer) ? (size_t)remaining : sizeof(buffer);
+        size_t count = fread(buffer, 1, want, fd);
+        if (!count || socket_write(response->request, (const char*)buffer, (int)count) != (int)count)
+            goto done;
+        remaining -= (int)count;
+    }
+    result = 0;
+done:
+    fclose(fd);
+    return result;
 }
 
 char* getExecutable(const char* file){
@@ -1509,6 +1456,7 @@ static int handle_auth_user(http_request* request, char* remote_user,
             free(decode);
         }
 
+        strcpy(request->connection, "close");
         strcpy(tmp, "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n");
         socket_write(request, tmp, strlen(tmp));
         snprintf(tmp, sizeof(tmp), "WWW-Authenticate: Basic realm=%s\r\n\r\n",
@@ -1594,9 +1542,11 @@ void doPut(http_response* response){
 	    printf("Bad Post data length\n");
 	  }
 	  fclose(fd);
-	  get_head(response,head,D_200_OK, 1,0);
-	  strcat(head,"\n");
-	  socket_write(response->request,head,strlen(head));
+	  response->content_length = 0;
+          get_head(response,head,D_200_OK, 0,0);
+          strcat(head,"\r\n");
+          if (socket_write(response->request,head,strlen(head)) < 0)
+              strcpy(response->request->connection, "close");
 	}else{
 	 send_forbidden(response->request);
 	}
@@ -1621,9 +1571,11 @@ void doDelete(http_response* response){
 	if(remove(file_path)!=0){
 	  send_forbidden(response->request);
 	}else{
-	  get_head(response,head,D_200_OK, 1,0);
-	  strcat(head,"\n");
-	  socket_write(response->request,head,strlen(head));
+	  response->content_length = 0;
+          get_head(response,head,D_200_OK, 0,0);
+          strcat(head,"\r\n");
+          if (socket_write(response->request,head,strlen(head)) < 0)
+              strcpy(response->request->connection, "close");
 	}
 
         if(c_debug) printf("[exit doDelete]\n");
@@ -1635,8 +1587,10 @@ int doHead(http_response* response){
 
 	if(c_debug) printf("[do head]\n");
 	get_head(response, buffer, D_200_OK, 0,0);
-	strcat(buffer,"\n");
-	return socket_write(response->request,buffer,strlen(buffer));
+	strcat(buffer,"\r\n");
+        int result = socket_write(response->request,buffer,strlen(buffer));
+        if (result < 0) strcpy(response->request->connection, "close");
+        return result;
 
 }
 
@@ -1646,8 +1600,10 @@ int doOptions(http_response* response){
 
 	if(c_debug) printf("[do options]\n");
 	get_head(response, buffer, D_204_NO_CONTENT, 1,0);
-	strcat(buffer,"\n");
-	return socket_write(response->request,buffer,strlen(buffer));
+	strcat(buffer,"\r\n");
+        int result = socket_write(response->request,buffer,strlen(buffer));
+        if (result < 0) strcpy(response->request->connection, "close");
+        return result;
 
 }
 
@@ -1667,8 +1623,10 @@ void exec_response(http_request *request){
 	auth_mode=handle_auth_user(request, remote_user, sizeof(remote_user));
 	switch(auth_mode){
 	 case AUTH_REQUEST_SENT:
+          strcpy(request->connection, "close");
 	  return;
 	 case BAD_AUTH:
+          strcpy(request->connection, "close");
 	  //send_bad_auth(request);
 	  return;
 	}
@@ -1680,7 +1638,7 @@ void exec_response(http_request *request){
 	if(c_debug) printf("[content-length read]\n");
 	if(c_debug) fprintf(stdout,"[%s]\n",response.request->method);
 
-	if(response.content_length<1 && strstr(request->method,HTTP_PUT)==NULL){
+	if(response.content_length<0 && strstr(request->method,HTTP_PUT)==NULL){
 	  send_bad_request(&response, D_404_NOT_FOUND);
 	}else{
 	  parse_env(&response);
@@ -1705,11 +1663,12 @@ void exec_response(http_request *request){
 	    cgi_error(request, "405 Method Not Allowed");
 	  }else{
 	    get_head(&response,&tmp[0], D_200_OK, 0,0);
-	    socket_write(request,&tmp[0],strlen(tmp));
-	    if(write_plain_file(&response, response.content_length,
-	        &request->path[0], &request->file[0])==-1){
-		send_bad_request(&response, D_404_NOT_FOUND);
-	    }
+	    if (socket_write(request, tmp, strlen(tmp)) < 0 ||
+                write_plain_file(&response, response.content_length,
+                    request->path, request->file) < 0) {
+                /* A response has started; do not send a second status line. */
+                strcpy(request->connection, "close");
+            }
 	  }
 	}
 	free_response(&response);
@@ -2020,28 +1979,38 @@ virtual_host* get_virtual_host(char* host){
 
 
 
+static int exec_request_limited(int sockfd, char* clientIP, void* cSSL, int last);
+
 void handle_request(int sockfd, char* clientIP, void* cSSL){
+    int max = serv_conf.max_keep_alive_requests;
+    if (max < 1) max = 1;
 
-	int r=CONN_CLOSE;
+    /* Timeouts are configured in microseconds, on both HTTP and TLS sockets. */
+    long timeout = serv_conf.keep_alive_timeout;
+    if (timeout <= 0) timeout = 500000;
+    struct timeval tv = { .tv_sec = timeout / 1000000,
+                          .tv_usec = timeout % 1000000 };
+    if (setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0)
+        return;
 
-	if(c_debug) printf("[handle_request]\n");
-
-	for(int i = 0; i < serv_conf.max_keep_alive_requests; i++){
-	  r = exec_request(sockfd, clientIP, cSSL);
-	  if(r!=CONN_KEEP_ALIVE) {
-	   return;
-	  }
-	}
-	if(c_debug) printf("[exit handle_request]\n");
-
+    if (c_debug) printf("[handle_request]\n");
+    for (int i = 0; i < max; i++) {
+        if (exec_request_limited(sockfd, clientIP, cSSL, i == max - 1)
+                != CONN_KEEP_ALIVE) break;
+    }
+    if (c_debug) printf("[exit handle_request]\n");
 }
 
 int exec_request(int sockfd, char* clientIP, void* cSSL){
+    return exec_request_limited(sockfd, clientIP, cSSL, 0);
+}
+
+static int exec_request_limited(int sockfd, char* clientIP, void* cSSL, int last){
+
 
 	int r=0;
 	char buffer[2048];
 	char tmp[4096];
-	char* ptr;
 	char* host;
 	int ret = CONN_CLOSE;
 
@@ -2050,6 +2019,7 @@ int exec_request(int sockfd, char* clientIP, void* cSSL){
 
 	request.sockfd = sockfd;
 	request.cSSL = cSSL;
+    strcpy(request.connection, "close");
 
 	memset(buffer,0,2048);
 
@@ -2071,10 +2041,39 @@ int exec_request(int sockfd, char* clientIP, void* cSSL){
 	// Handle directoery request without trailing '/'.
 	if(c_debug) printf("[handle dir request]\n");
 
-	// Handle user_enpoints
-	if(handle_user_enpoints(&request)==1){
-	  return CONN_CLOSE;
-	}
+
+
+	if(c_debug) printf("[exit parse_http]\n");
+
+	while((r=readline(&request,buffer,1024))>0){
+	 if(request.headers_len>=MAX_HTTP_HEADERS) {
+		fprintf(stderr,"Header count greater than %d\n", MAX_HTTP_HEADERS);
+        free_request(&request);
+        return CONN_CLOSE;
+     }
+     int previous = request.headers_len;
+     parse_headers(buffer,&request);
+     if (request.headers_len != previous + 1) {
+         free_request(&request);
+         return CONN_CLOSE;
+     }
+    }
+    if (r < 0 || (strcmp(request.httpv, "HTTP/1.1") &&
+                  strcmp(request.httpv, "HTTP/1.0"))) {
+        free_request(&request);
+        return CONN_CLOSE;
+    }
+    if(dump_req) dump_request(&request);
+
+
+	if(c_debug) printf("[exit read_headers]\n");
+
+
+    /* Endpoints and proxy responses remain close-only. */
+    if (handle_user_enpoints(&request) == 1) {
+        free_request(&request);
+        return CONN_CLOSE;
+    }
 
 	if(!is_regular_file(&serv_conf, &request) && strcmp(request.method,HTTP_PUT)!=0 && strcmp(request.method,HTTP_DELETE)!=0){
 	  sprintf(tmp,"%s%s/",&request.path[0],&request.file[0]);
@@ -2082,20 +2081,6 @@ int exec_request(int sockfd, char* clientIP, void* cSSL){
 	  strcpy(request.path,tmp);
 	  parse_h=-1;
 	}
-
-	if(c_debug) printf("[exit parse_http]\n");
-
-	while((r=readline(&request,buffer,1024))>0){
-	 if(request.headers_len>=MAX_HTTP_HEADERS) {
-		fprintf(stderr,"Header count greater than %d\n", MAX_HTTP_HEADERS);
-		break;
-	 }
-	 parse_headers(buffer,&request);
-	}
-	if(dump_req) dump_request(&request);
-
-
-	if(c_debug) printf("[exit read_headers]\n");
 
 
 	// Handle proxy relay.
@@ -2128,30 +2113,55 @@ int exec_request(int sockfd, char* clientIP, void* cSSL){
 	  }else {
 	    send_forbidden(&request);
 	  }
-	  close(sockfd);
-	}
-	if(c_debug) printf("[exit default page]\n");
+        free_request(&request);
+        return CONN_CLOSE;
+    }
+    if(c_debug) printf("[exit default page]\n");
 
-    const char *connection = get_header(&request, "Connection=");
-    strcpy(request.connection, connection &&
-           !cgi_named_token(connection, "close") &&
-           cgi_named_token(connection, "keep-alive") ? "keep-alive" : "close");
+    /* HTTP/1.1 is persistent by default; HTTP/1.0 requires keep-alive.
+     * Honor close across every Connection header, and the request limit. */
+    int keep = !strcmp(request.httpv, "HTTP/1.1");
+    int close_requested = 0;
+    int length_headers = 0;
+    const char *length = NULL;
+    int unsupported_transfer = 0;
+    for (int i = 0; i < request.headers_len; i++) {
+        const char *h = request.headers[i];
+        if (!strncasecmp(h, "Connection=", 11)) {
+            if (cgi_named_token(h + 11, "close")) close_requested = 1;
+            if (cgi_named_token(h + 11, "keep-alive")) keep = 1;
+        } else if (!strncasecmp(h, "Content-Length=", 15)) {
+            length = h + 15;
+            length_headers++;
+        } else if (!strncasecmp(h, "Transfer-Encoding=", 18)) {
+            unsupported_transfer = 1;
+        }
+    }
 
-	if(c_debug) printf("[exit connection]\n");
+    /* Cornelia does not decode chunked request bodies. Never reuse a
+     * connection whose next request boundary cannot be established. */
+    unsigned long body_len = 0;
+    int invalid_body = unsupported_transfer || length_headers > 1;
+    if (length && !invalid_body) {
+        char *end;
+        errno = 0;
+        body_len = strtoul(length, &end, 10);
+        invalid_body = *length < '0' || *length > '9' || *end ||
+                       errno == ERANGE || body_len > INT_MAX ||
+                       body_len > serv_conf.max_post_data;
+    }
+    if (invalid_body) {
+        cgi_error(&request, "400 Bad Request");
+        free_request(&request);
+        return CONN_CLOSE;
+    }
+    if (body_len && read_post_data(&request, (unsigned int)body_len) < 0) {
+        free_request(&request);
+        return CONN_CLOSE;
+    }
+    strcpy(request.connection, keep && !close_requested && !last ?
+           "keep-alive" : "close");
 
-	if(strcmp(&request.method[0],HTTP_POST)==0 || strcmp(&request.method[0],HTTP_PUT)==0){
-	 if((ptr = get_header(&request,"Content-Length="))!=NULL){
-	  char *end;
-          errno = 0;
-          unsigned long body_len = strtoul(ptr, &end, 10);
-          if (*ptr < '0' || *ptr > '9' || *end || errno == ERANGE ||
-              body_len > INT_MAX || read_post_data(&request, (unsigned int)body_len) < 0){
-	   send_internal_error2(&request);
-	   free_request(&request);
-	   return CONN_CLOSE;
-	  }
-	 }else request.post_data=NULL;
-	}
 
 	if(c_debug) printf("exit [content-length]\n");
 
@@ -2261,7 +2271,7 @@ int read_http_responses(){
    	  fseek(fd,0L,SEEK_END);
    	  len = ftell(fd);
    	  fseek(fd,0L,SEEK_SET);
-   	  bad_request = (char*)malloc(len);
+   	  bad_request = (char*)calloc((size_t)len + 1, 1);
    	  r=fread(bad_request,1,len,fd);
    	  (void)(r);
    	  fclose(fd);
@@ -2276,7 +2286,7 @@ int read_http_responses(){
           fseek(fd,0L,SEEK_END);
           len = ftell(fd);
           fseek(fd,0L,SEEK_SET);
-          internal_server_error = (char*)malloc(len);
+          internal_server_error = (char*)calloc((size_t)len + 1, 1);
           r=fread(internal_server_error,1,len,fd);
           (void)(r);
           fclose(fd);
@@ -2291,7 +2301,7 @@ int read_http_responses(){
           fseek(fd,0L,SEEK_END);
           len = ftell(fd);
           fseek(fd,0L,SEEK_SET);
-          forbidden = (char*)malloc(len);
+          forbidden = (char*)calloc((size_t)len + 1, 1);
           r=fread(forbidden,1,len,fd);
           (void)(r);
           fclose(fd);
@@ -2306,7 +2316,7 @@ int read_http_responses(){
           fseek(fd,0L,SEEK_END);
           len = ftell(fd);
           fseek(fd,0L,SEEK_SET);
-          unauthorized = (char*)malloc(len);
+          unauthorized = (char*)calloc((size_t)len + 1, 1);
           r=fread(unauthorized,1,len,fd);
           (void)(r);
           fclose(fd);
@@ -2371,8 +2381,8 @@ void check_conf(int use_ssl, int use_tls){
 	  strcpy(&serv_conf.www_root[0],"www");
 	}
 	if(serv_conf.keep_alive_timeout==0){
-	  printf("Warning: keep-alive timout missing - defaulting to 500000\n");
-	  serv_conf.tls_port=8081;
+	  printf("Warning: keep-alive timeout missing - defaulting to 500000\n");
+          serv_conf.keep_alive_timeout=500000;
 	}
 
 }
