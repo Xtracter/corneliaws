@@ -1,10 +1,22 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<script>
+    if (location.protocol === "http:" &&
+        (location.port === "" || location.port === "80")) {
+
+        const url = new URL(location.href);
+        url.protocol = "https:";
+        url.port = "443";
+
+        location.replace(url.href);
+    }
+</script>
+<link rel="icon" href="/favicon.ico">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CorneliaWS | Small. Fast. Furious.</title>
-<link rel="icon" type="image/svg+xml" href="images/cornelia.svg">
+<!--<link rel="icon" type="image/svg+xml" href="images/cornelia.svg">-->
 <style>
 :root{--navy:#102942;--ink:#13263e;--muted:#52647a;--blue:#125e9e;--orange:#f47d19;--border:#c6d3e2;--paper:#f8fafc}
 *{box-sizing:border-box}body{margin:0;color:var(--ink);background:#e8eef4;font:16px/1.5 "Segoe UI",Trebuchet MS,Arial,sans-serif;min-height:100vh;display:flex;flex-direction:column}a{color:var(--blue)}a:hover{text-decoration:none}a:focus-visible,button:focus-visible{outline:3px solid #ed871f;outline-offset:3px}button{font:inherit;cursor:pointer}
