@@ -9,7 +9,7 @@
 ******************************************************
 *  Welcome to Cornelia Web Server                    
 *  CrazedoutSoft 2022 by Fredrik Roos.
-*  https://194.104.94.83/           
+*  https://194.104.94.83/ (Official page)       
 *  http://crazedout.com info@crazedout.com   
 *  https://github.com/openssl                      
 ******************************************************
