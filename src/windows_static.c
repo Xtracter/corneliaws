@@ -173,7 +173,7 @@ static HANDLE open_static(const http_request *request, const server_conf *conf, 
        a sensitive path. Hard links are denied as well. */
     http_request canonical = {0};
     if (info.nNumberOfLinks != 1 || corny_win_parse_target(resolved, &canonical) ||
-        (corny_auth_prefix(resolved, "/cgi-bin") || !corny_auth_canonical(request, conf, resolved)) || !mime_type(candidate) ||
+        (corny_auth_prefix(resolved, "/cgi-bin") || corny_auth_prefix(resolved, "/uploads") || !corny_auth_canonical(request, conf, resolved)) || !mime_type(candidate) ||
         !mime_type(resolved) || corny_win_cgi_extension(conf, candidate) ||
         corny_win_cgi_extension(conf, resolved)) goto reject;
     goto done;
@@ -189,7 +189,7 @@ done:
 void corny_win_static_response(http_request *request, const server_conf *conf) {
     char uri[WIN_PATH_CAP], resolved[WIN_PATH_CAP];
     int n = snprintf(uri, sizeof(uri), "%s%s", request->path, request->file);
-    if (n < 0 || (size_t)n >= sizeof(uri) || corny_auth_prefix(uri, "/cgi-bin")) {
+    if (n < 0 || (size_t)n >= sizeof(uri) || (corny_auth_prefix(uri, "/cgi-bin") || corny_auth_prefix(uri, "/uploads"))) {
         corny_win_status_response(request, "403 Forbidden", 0); return;
     }
     if (!strcmp(request->method, "OPTIONS")) {

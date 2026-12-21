@@ -104,8 +104,9 @@ with tempfile.TemporaryDirectory(prefix="CorneliaCGI-") as directory:
             if process.poll() is not None:
                 raise RuntimeError(f"Server exited: {process.returncode}")
             try:
-                with socket.create_connection(("127.0.0.1", port), timeout=.2):
-                    break
+                # Probe HTTP(S) properly rather than sending bare TCP to TLS.
+                check("GET", "/", 200)
+                break
             except OSError:
                 time.sleep(.1)
         else:

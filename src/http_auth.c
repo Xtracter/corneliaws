@@ -106,7 +106,8 @@ static int deny(http_request *req, const auth_conf *challenge) {
 
 static int reserved(const char *path) {
 #ifdef _WIN32
-    return corny_auth_prefix(path, "/admin") || corny_auth_prefix(path, "/rest");
+    return corny_auth_prefix(path, "/admin") || corny_auth_prefix(path, "/rest") ||
+           corny_auth_prefix(path, "/uploads");
 #else
     (void)path;
     return 0;

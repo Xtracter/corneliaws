@@ -83,8 +83,9 @@ with tempfile.TemporaryDirectory(prefix="CorneliaSmoke-") as directory:
             if process.poll() is not None:
                 raise RuntimeError(f"Server exited: {process.returncode}")
             try:
-                with socket.create_connection(("127.0.0.1", port), timeout=.2):
-                    break
+                # A real TLS request avoids a spurious handshake-EOF log.
+                check("GET", "/", 200, b"Hello Cornelia!\n")
+                break
             except OSError:
                 time.sleep(.1)
         else:
@@ -121,7 +122,23 @@ with tempfile.TemporaryDirectory(prefix="CorneliaSmoke-") as directory:
             check(method, path, expected)
         if symlink_test:
             check("GET", "/escape.txt", 403)
-        check("POST", "/data.json", 405, request_body=b"no")
+        # Small body already sent: unread bytes must not cut off the error.
+        for method, status in (("POST", 405), ("PUT", 405), ("GET", 400)):
+            expected = b"405 Method Not Allowed\n" if status == 405 else b"400 Bad Request\n"
+            for payload in (b"no", b"x" * 32768):
+                check(method, "/data.json", status, expected, request_body=payload)
+        # A rejecting handler does not send 100 Continue or wait for the body.
+        con = connection()
+        try:
+            con.putrequest("POST", "/data.json")
+            con.putheader("Content-Length", "4")
+            con.putheader("Expect", "100-continue")
+            con.endheaders()
+            response = con.getresponse()
+            assert response.status == 405 and response.read() == b"405 Method Not Allowed\n"
+        finally:
+            con.close()
+        print("PASS: complete error responses for already-sent and withheld rejected bodies")
         assert (home / "www/data.json").read_bytes() == b'{"hello":"world"}'
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(lambda _: check("GET", "/data.json", 200, b'{"hello":"world"}'), range(16)))

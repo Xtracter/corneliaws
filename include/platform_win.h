@@ -19,6 +19,11 @@ int corny_win_send_headers(http_request *request, const char *status,
 void corny_win_status_response(http_request *request, const char *status, int cgi);
 void corny_win_cgi_response(http_request *request, const server_conf *conf);
 void corny_win_static_response(http_request *request, const server_conf *conf);
+int corny_win_upload_route(const http_request *request);
+int corny_win_upload_gate(const http_request *request, const server_conf *conf);
+int corny_win_upload_config(const server_conf *conf);
+void corny_win_upload_response(http_request *request, const server_conf *conf,
+                               int length_headers, unsigned long body_len);
 
 #endif
 #endif

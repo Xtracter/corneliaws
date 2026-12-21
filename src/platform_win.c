@@ -208,6 +208,51 @@ static SSL_CTX *tls_context(const server_conf *conf) {
 }
 #endif
 
+/*
+ * A rejected request may have bytes already queued at the TCP layer.
+ * SD_BOTH can reset that socket and lose an otherwise complete response.
+ *
+ * Finish the send side (after TLS close_notify, when TLS was established)
+ * and discard only bounded raw transport bytes. Never parse these bytes as
+ * requests or deliver them to a handler. The short deadline, byte cap and
+ * nonblocking recv prevent a client from keeping a worker alive indefinitely.
+ * Exceptionally large/slow rejected bodies can still be cut off.
+ */
+#define WIN_CLOSE_DRAIN_MS 250ULL
+#define WIN_CLOSE_DRAIN_BYTES (64U * 1024U)
+
+static void finish_connection(corny_socket client) {
+    if (shutdown(client, SD_SEND) == SOCKET_ERROR) return;
+    u_long nonblocking = 1;
+    if (ioctlsocket(client, FIONBIO, &nonblocking) == SOCKET_ERROR) return;
+
+    const ULONGLONG deadline = GetTickCount64() + WIN_CLOSE_DRAIN_MS;
+    size_t remaining = WIN_CLOSE_DRAIN_BYTES;
+    char discard[4096];
+    while (remaining) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) break;
+        unsigned long ms = (unsigned long)(deadline - now);
+        struct timeval tv;
+        tv.tv_sec = (long)(ms / 1000UL);
+        tv.tv_usec = (long)((ms % 1000UL) * 1000UL);
+        fd_set reads;
+        FD_ZERO(&reads);
+        FD_SET(client, &reads);
+        int ready = select(0, &reads, NULL, NULL, &tv);
+        if (ready <= 0) break;
+        int wanted = (int)(remaining < sizeof(discard) ? remaining : sizeof(discard));
+        int n = recv(client, discard, wanted, 0);
+        if (!n) break; /* peer FIN */
+        if (n == SOCKET_ERROR) {
+            if (WSAGetLastError() == WSAEWOULDBLOCK) continue;
+            break;
+        }
+        remaining -= (size_t)n;
+    }
+    SecureZeroMemory(discard, sizeof(discard));
+}
+
 static int serve_worker(HANDLE pipe, int tls) {
     WSAPROTOCOL_INFOA info;
     int result = read_info(pipe, &info);
@@ -249,7 +294,11 @@ static int serve_worker(HANDLE pipe, int tls) {
     }
 #endif
 done:
-    shutdown(client, SD_BOTH);
+    /* Successful worker here means the protocol handler ran, not that every
+       request returned 2xx. Preserve 4xx/5xx responses as well. Bad peers or
+       failed TLS handshakes need no response-drain window. */
+    if (result == 0) finish_connection(client);
+    else shutdown(client, SD_BOTH);
     closesocket(client);
     return result;
 }
@@ -421,15 +470,14 @@ int corny_windows_main(int argc, char **argv) {
     }
     if (serv_conf.v_proxys[0] ||
                          serv_conf.v_hosts[0] || serv_conf.v_files[0] ||
-                         serv_conf.uep[0] || !strcmp(serv_conf.allow_put, "yes") ||
-                         !strcmp(serv_conf.allow_delete, "yes") ||
+                         serv_conf.uep[0] ||
                          !strcmp(serv_conf.allow_dir_listing, "yes")) {
-        fprintf(stderr, "Windows preview supports static files and CGI; proxy, virtual routes,\n"
-                        "write methods and directory listing are not supported.\n"
+        fprintf(stderr, "Windows preview supports static files, CGI and an isolated upload store; proxy, virtual routes,\n"
+                        "and directory listing are not supported.\n"
                         "Use conf/corny-windows.conf.\n");
         free_conf(&serv_conf); return 1;
     }
-    if (corny_win_cgi_config(&serv_conf)) {
+    if (corny_win_cgi_config(&serv_conf) || corny_win_upload_config(&serv_conf)) {
         free_conf(&serv_conf); return 1;
     }
     WSADATA data;

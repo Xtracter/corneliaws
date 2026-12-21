@@ -8,7 +8,7 @@ OPENSSL_CPPFLAGS ?=
 OPENSSL_LDFLAGS ?=
 OPENSSL_LIBS ?= -lssl -lcrypto
 
-SOURCES = src/webs.c src/base64.c src/conf.c src/misc.c src/platform_win.c src/windows_static.c src/windows_cgi.c src/cgi_response.c src/password.c src/http_auth.c
+SOURCES = src/webs.c src/base64.c src/conf.c src/misc.c src/platform_win.c src/windows_static.c src/windows_upload.c src/windows_cgi.c src/cgi_response.c src/password.c src/http_auth.c
 HEADERS = $(wildcard include/*.h)
 
 .PHONY: all http tls cgi-demo cgi-test mkpasswd clean

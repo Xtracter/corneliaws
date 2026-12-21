@@ -2085,6 +2085,13 @@ static int exec_request_limited(corny_socket sockfd, char* clientIP, void* cSSL,
         return CONN_CLOSE;
     }
     if(dump_req) dump_request(&request);
+#ifdef _WIN32
+    int win_upload = corny_win_upload_route(&request);
+    if (win_upload && !corny_win_upload_gate(&request, &serv_conf)) {
+        corny_win_status_response(&request, "403 Forbidden", 0);
+        free_request(&request); return CONN_CLOSE;
+    }
+#endif
     if (corny_auth_request(&request, &serv_conf, request.auth_target)) {
         free_request(&request); return CONN_CLOSE;
     }
@@ -2206,7 +2213,13 @@ static int exec_request_limited(corny_socket sockfd, char* clientIP, void* cSSL,
         return CONN_CLOSE;
     }
 #ifdef _WIN32
-    /* The only route accepting a body is an explicitly mapped CGI POST.
+    /* The isolated store performs its own body/method checks and is close-only. */
+    if (win_upload) {
+        corny_win_upload_response(&request, &serv_conf, length_headers, body_len);
+        free_request(&request);
+        return CONN_CLOSE;
+    }
+    /* The only other route accepting a body is an explicitly mapped CGI POST.
        Never reuse a connection if we reject a body before consuming it. */
     int win_cgi = corny_win_cgi_route(&request, &serv_conf);
     int post = !strcmp(request.method, HTTP_POST);

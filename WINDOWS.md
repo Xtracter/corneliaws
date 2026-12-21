@@ -1,18 +1,18 @@
-# CorneliaWS — Windows native preview 3 (authentication)
+# CorneliaWS — Windows native preview 4 (authenticated file store)
 
 Baseline Git commit: `7903cc0b8cce24fd0ae3d327583349939df06462` (New cert fix).
-This update extends the working Windows preview 2 with cross-platform password authentication. See [AUTH.md](AUTH.md) for the new format, CMD migration commands and auth tests.
+Preview 4 extends the verified Windows preview 3 with a dedicated HTTPS-only authenticated store. See [UPLOAD.md](UPLOAD.md) for setup, limits and tests. The cross-platform password format is documented in [AUTH.md](AUTH.md).
 Target: 64-bit Windows 10/11, C99, Winsock2. No WSL, Cygwin or MSYS runtime needed.
 
-## Upgrade from your working preview 2
+## Upgrade from your working preview 3
 
 1. Stop Cornelia with Ctrl+C. Back up your modified configuration.
 2. Extract the update into your existing `windows-port` checkout. It
    contains only updated source, tests and native binaries, not existing
    site files, keys, passwords, or OpenSSL DLLs.
 3. Keep your existing `cert/windows-cert.pem` and `cert/windows-key.pem`,
-   plus the matching preview 2 `libssl-3-x64.dll` and `libcrypto-3-x64.dll`.
-4. Follow [AUTH.md](AUTH.md) to generate a new password file, then start
+   plus the matching preview 3 `libssl-3-x64.dll` and `libcrypto-3-x64.dll`.
+4. Keep your existing admin password file. Follow [UPLOAD.md](UPLOAD.md) only if you want to enable the new write methods, then start
    from Command Prompt:
 
    ```bat
@@ -28,7 +28,7 @@ Open these URLs:
 - http://127.0.0.1:8080/cgi-bin/hello-win.cgi?name=Fredrik
 
 The CGI demo prints the request method, raw query string, HTTPS state, port
-and script name. Test POST from a second PowerShell window:
+and script name. Test POST from a second CMD window:
 
 ```powershell
 curl.exe -X POST -H "Content-Type: text/plain" --data-binary "Hello from Fredrik" http://127.0.0.1:8080/cgi-bin/hello-win.cgi
@@ -170,8 +170,9 @@ Write CGI headers, a blank line, then the body. Stderr goes separately to
   from a CGI child is rejected. HEAD, 204, 205, 304 and keep-alive are handled.
   An HTTP/1.1 bounded CGI POST may use Expect: 100-continue.
 - No CGI gzip on Windows yet; the existing Linux streaming/gzip pipeline
-  is unchanged. No request-body chunk decoding, PUT/DELETE application
-  writes, directory listing, FTP/FTPS, virtual routes or proxy.
+  is unchanged. PUT/DELETE are available only in the optional dedicated
+  upload store described in UPLOAD.md; neither can modify www or CGI.
+  No request-body chunk decoding, directory listing, FTP/FTPS, virtual routes or proxy.
 
 **Security boundary:** this remains a loopback-only development preview.
 CGI programs are executable code running with the same Windows account as
@@ -224,10 +225,12 @@ Windows application (for example one of the checked-in Linux CGI binaries).
   shutdown passed.
 - Native Windows preview 1 HTTP and TLS were verified by Fred on Windows.
   **Preview 2 native CGI HTTP/TLS smoke tests passed on Fred’s Windows PC**
-  (symlink test skipped for lack of permission). Preview 3 native Windows
-  runtime remains unverified; run the new auth smoke tests in AUTH.md.
+  (symlink test skipped for lack of permission). Preview 3 and its HTTP
+  rejection fix passed native Windows HTTP and HTTPS auth tests. Preview 4
+  cross-builds cleanly; the new native Win32 file-operation suite must
+  still be run on Windows (see UPLOAD.md).
 
 ## Next milestone
 
-After native Windows authentication is verified, consider authorized writes
-and streaming/gzip without expanding the public exposure of the development listener.
+After native Windows file operations are verified, consider conditional atomic replacement,
+quotas, and streaming/gzip without expanding the development listener’s exposure.

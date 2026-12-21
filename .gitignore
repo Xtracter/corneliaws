@@ -12,4 +12,7 @@
 /bin/mkpasswd.exe
 /conf/*.passwd
 /conf/*.passwd.*
+
+# Local Preview 4 upload store and runtime logs
+/uploads/
 /log/*.log
