@@ -14,7 +14,6 @@ int corny_win_parse_target(const char *target, http_request *request);
 int corny_win_cgi_route(const http_request *request, const server_conf *conf);
 int corny_win_cgi_config(const server_conf *conf);
 int corny_win_cgi_extension(const server_conf *conf, const char *filename);
-int corny_win_protected_path(const char *uri, const server_conf *conf, int cgi);
 int corny_win_send_headers(http_request *request, const char *status,
                           const char *type, uint64_t size, int cgi);
 void corny_win_status_response(http_request *request, const char *status, int cgi);

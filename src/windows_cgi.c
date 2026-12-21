@@ -65,14 +65,13 @@ invalid:
 }
 
 /* A flat, dedicated CGI directory. Never use extension matching to execute
-   ordinary web-root files. All protected realms remain denied. */
+   ordinary web-root files. Authentication happens before dispatch. */
 int corny_win_cgi_route(const http_request *request, const server_conf *conf) {
     if (!conf->cgi_bin[0] || _stricmp(request->path, CGI_ROUTE) ||
         !request->file[0] || !mapping(conf, request->file)) return 0;
     char uri[CGI_PATH_CAP];
     int n = snprintf(uri, sizeof(uri), "%s%s", CGI_ROUTE, request->file);
-    return n > 0 && (size_t)n < sizeof(uri) &&
-           !corny_win_protected_path(uri, conf, 1);
+    return n > 0 && (size_t)n < sizeof(uri);
 }
 
 static int final_dos_path(HANDLE h, char *out, DWORD cap) {
@@ -282,6 +281,9 @@ static char *build_env(const http_request *req, const server_conf *conf,
     };
     for (size_t i = 0; pairs[i][0]; ++i)
         if (add_env(&e, pairs[i][0], pairs[i][1])) goto done;
+    if (req->authenticated_user[0] &&
+        (add_env(&e, "REMOTE_USER", req->authenticated_user) ||
+         add_env(&e, "AUTH_TYPE", "Basic"))) goto done;
 
     for (int i = 0; i < req->headers_len; ++i) {
         const char *header = req->headers[i];
@@ -565,6 +567,7 @@ static void send_cgi(http_request *req, const corny_cgi_output *out) {
         field(req, "Connection", req->connection) ||
         field(req, "X-Content-Type-Options", "nosniff"))
         goto failed;
+    if (req->authenticated_realm && field(req, "Cache-Control", "private, no-store")) goto failed;
     for (size_t i = 0; i < out->count; ++i) {
         const corny_cgi_field *f = &out->fields[i];
         if (!f->skip && field(req, f->name, f->value)) goto failed;

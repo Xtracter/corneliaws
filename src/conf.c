@@ -20,6 +20,11 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */
 
 #include "../include/webs.h"
+#include "../include/http_auth.h"
+#include "../include/password.h"
+#ifdef _WIN32
+#include "../include/platform_win.h"
+#endif
 #include "../include/misc.h"
 #include <stdio.h>
 #include <string.h>
@@ -87,8 +92,8 @@ void print_server_conf(server_conf* serv){
 	printf("[auth_conf]\n");
 
 	n=0;
-	char realms[1024];
-	memset(&realms[0],0,1024);
+	char realms[MAX_AUTH_REALMS * 128];
+	memset(realms,0,sizeof(realms));
 	while(1){
 	  if(serv->auth[n]==NULL) break;
 	  strcat(&realms[0],&serv->auth[n]->realm[0]);
@@ -102,7 +107,7 @@ void print_server_conf(server_conf* serv){
 	while(1){
 	  if(serv->auth[n]==NULL) break;
 	  printf("auth.%s.path=%s\n", &serv->auth[n]->realm[0], &serv->auth[n]->path[0]);
-	  printf("auth.%s.users=%s\n", &serv->auth[n]->realm[0], &serv->auth[n]->base64auth[0]);
+	  printf("auth.%s.users=%s\n", &serv->auth[n]->realm[0], &serv->auth[n]->password_file[0]);
 	  n++;
 	}
 
@@ -231,67 +236,75 @@ void read_server_conf(FILE* fd, server_conf* serv){
 
 }
 
-void read_auth_conf(FILE* fd, server_conf *serv){
-
-    char* buffer = (char*)malloc(1024);
-    char* ptr,*tptr;
-    char* realms = (char*)malloc(256);
-    auth_conf* r_arr[256];
-    int   r_arr_n = 0;
-    int   n = 0;
-    char  *tmp = (char*)malloc(256);
-
-    while(fgets(buffer,1024,fd)!=NULL){
-
-	if(buffer[0]=='#' || strlen(buffer)==0) continue;
-        if(strcmp(clip(buffer),AUTH_CONF)==0) break;
-	if(strlen(buffer)==0) continue;
-	else if((ptr=strstr(buffer, "auth.realms="))!=NULL){
-	 strcpy(realms,ptr+12);
-	 tptr=strtok(realms,",");
-	 if(tptr!=NULL){
-	   r_arr[r_arr_n]=(auth_conf*)malloc(sizeof(auth_conf));
-	   memset(r_arr[r_arr_n],0,sizeof(auth_conf));
- 	   strcpy(&r_arr[r_arr_n++]->realm[0],tptr);
-	  while((tptr=strtok(NULL,","))){
-	    r_arr[r_arr_n]=(auth_conf*)malloc(sizeof(auth_conf));
-	    memset(r_arr[r_arr_n],0,sizeof(auth_conf));
- 	    strcpy(&r_arr[r_arr_n++]->realm[0],tptr);
-	  }
-	 }
-	 r_arr[r_arr_n]=NULL;
-	}
-
-	n=0;
-    	while(1){
-        if(r_arr[n]==NULL) break;
-
-	 sprintf(tmp,"auth.%s.path=", r_arr[n]->realm);
-	 if((ptr=strstr(buffer,tmp))!=NULL){
-	  strcpy(&r_arr[n]->path[0], ptr+strlen(tmp));
-	 }
-
-	 sprintf(tmp,"auth.%s.users=", r_arr[n]->realm);
-	 if((ptr=strstr(buffer,tmp))!=NULL){
-	  strcpy(&r_arr[n]->base64auth[0], clip(ptr+strlen(tmp)));
-	 }
-	n++;
+/* Strict, file-only realm definitions. No inline credentials or legacy hashes. */
+static int read_auth_conf(FILE* fd, server_conf *serv){
+    char line[1024];
+    int count = 0, listed = 0, closed = 0;
+    if (serv->auth[0]) goto invalid;
+    while (fgets(line, sizeof(line), fd)) {
+        if (!strchr(line, '\n') && !feof(fd)) goto invalid;
+        clip(line);
+        if (!strcmp(line, AUTH_CONF)) { closed = 1; break; }
+        if (!line[0] || line[0] == '#') continue;
+        if (!strncmp(line, "auth.realms=", 12)) {
+            if (listed++) goto invalid;
+            char *name = line+12;
+            if (!*name) continue;
+            for (;;) {
+                char *comma = strchr(name, ',');
+                if (comma) *comma = 0;
+                if (!corny_username_valid(name) || count >= MAX_AUTH_REALMS-1) goto invalid;
+                for (int i = 0; i < count; ++i)
+                    if (!strcmp(serv->auth[i]->realm, name)) goto invalid;
+                auth_conf *realm = calloc(1, sizeof(*realm));
+                if (!realm) goto invalid;
+                strcpy(realm->realm, name);
+                serv->auth[count++] = realm;
+                if (!comma) break;
+                name = comma+1;
+            }
+        } else {
+            int found = 0;
+            for (int i = 0; i < count; ++i) {
+                auth_conf *realm = serv->auth[i];
+                char key[160];
+                snprintf(key, sizeof(key), "auth.%s.path=", realm->realm);
+                if (!strncmp(line, key, strlen(key))) {
+                    char *path = line+strlen(key);
+                    if (realm->path[0] || strlen(path) >= sizeof(realm->path) ||
+                        !corny_auth_path_valid(path)) goto invalid;
+                    #ifdef _WIN32
+                    http_request test = {0};
+                    if (corny_win_parse_target(path, &test)) goto invalid;
+#endif
+                    strcpy(realm->path, path);
+                    size_t n = strlen(realm->path);
+                    if (n > 1 && realm->path[n-1] == '/') realm->path[n-1] = 0;
+                    found = 1; break;
+                }
+                snprintf(key, sizeof(key), "auth.%s.users=", realm->realm);
+                if (!strncmp(line, key, strlen(key))) {
+                    const char *file = line+strlen(key);
+                    if (realm->password_file[0] || !corny_auth_file_valid(file)) goto invalid;
+                    strcpy(realm->password_file, file);
+                    found = 1; break;
+                }
+            }
+            if (!found) goto invalid;
         }
-       }
-
-     n=0;
-     while(1){
-	if(r_arr[n]==NULL) break;
-	serv->auth[n]=(auth_conf*)malloc(sizeof(auth_conf));
-	memset(serv->auth[n],0,sizeof(auth_conf));
-	memcpy(serv->auth[n], r_arr[n], sizeof(auth_conf));
-	free(r_arr[n++]);
-     }
-     serv->auth[n]=NULL;
-
-    free(tmp);
-    free(realms);
-    free(buffer);
+    }
+    if (!closed || !listed) goto invalid;
+    for (int i = 0; i < count; ++i) {
+        auth_conf *realm = serv->auth[i];
+        if (!realm->path[0] || !realm->password_file[0]) goto invalid;
+        for (int j = 0; j < i; ++j)
+            if (corny_auth_prefix(realm->path, serv->auth[j]->path) &&
+                corny_auth_prefix(serv->auth[j]->path, realm->path)) goto invalid;
+    }
+    return 0;
+invalid:
+    fprintf(stderr, "Invalid authentication configuration. Use named realms, absolute URL paths and .passwd files.\n");
+    return -1;
 }
 
 user_endpoint* get_user_endpoint(char* argstr){
@@ -612,7 +625,9 @@ int init_conf(const char* conf_file, server_conf* serv){
     if((fd=fopen(conf_file,"r"))!=NULL){
 	while((fgets(buffer,1024,fd))!=NULL){
 	  if(strcmp(clip(buffer),SERVER_CONF)==0) read_server_conf(fd,serv);
-	  else if(strcmp(clip(buffer),AUTH_CONF)==0) read_auth_conf(fd,serv);
+	  else if(strcmp(clip(buffer),AUTH_CONF)==0) {
+            if (read_auth_conf(fd,serv)) { fclose(fd); free(buffer); return -1; }
+        }
 	  else if(strcmp(clip(buffer),CONTENT_TYPE_CONF)==0) read_content_types(fd,serv);
 	  else if(strcmp(clip(buffer),CGI_BIN_CONF)==0) {
             if (read_cgi_bin(fd,serv)) {
@@ -640,8 +655,14 @@ int init_conf(const char* conf_file, server_conf* serv){
 
 void reload_conf(const char* conf_file, server_conf* serv){
 
-	free_conf(serv);
-	init_conf(conf_file,serv);
+	server_conf next = {0};
+    if (init_conf(conf_file, &next) != 0) {
+        free_conf(&next);
+        fprintf(stderr, "Configuration reload rejected; retaining previous configuration.\n");
+        return;
+    }
+    free_conf(serv);
+    *serv = next;
 
 }
 

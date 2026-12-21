@@ -1,3 +1,5 @@
+#include "../include/password.h"
+#include <strings.h>
 /*
 Copyright (c) 2022 CrazedoutSoft / Fredrik Roos
 
@@ -115,35 +117,6 @@ int rnfr(SOCKET sockfd, ftp_session* session, const char* value);
 int rnto(SOCKET sockfd, ftp_session* session, const char* value);
 int dele(SOCKET sockfd, ftp_session* session, const char* value);
 int login(ftp_session* session);
-
-char* find_user_passwd(const char* user, char* buffer, int len){
-
-	FILE *fd;
-	char *ptr=NULL;
-	char* ftp_passwd = (char*)malloc(1024);
-
-	sprintf(ftp_passwd,"%s/conf/ftp.passwd", getenv("CORNELIA_HOME"));
-
-	if((fd=fopen(ftp_passwd,"r"))!=NULL){
-	  while((fgets(buffer,len,fd))!=NULL){
-	   if(buffer[0]=='#') continue;
-	   if((ptr=strstr(buffer,":"))!=NULL){
-	     int i = ptr-buffer;
-	     buffer[i]='\0';
-	     if(strcmp(user,buffer)==0){
-		free(ftp_passwd);
-		fclose(fd);
-	        return clip(ptr+1);
-	     }
-	   }
-	  }
-	  fclose(fd);
-	}
-
-	free(ftp_passwd);
-
-  return NULL;
-}
 
 int open_server_sock(ftp_session* session){
 
@@ -372,13 +345,20 @@ int parse_request(SOCKET sockfd, char* buffer, ftp_session* session){
 	char *value2 = NULL;
 	int r = 0;
 
+    if (!strncasecmp(buffer, "USER ", 5)) return user(sockfd, session, clip(buffer+5));
+    if (!strncasecmp(buffer, "PASS ", 5)) {
+        int result = pass(sockfd, session, clip(buffer+5));
+        corny_secret_clear(buffer, strlen(buffer));
+        return result;
+    }
     if(trace) printf("%s\n", buffer);
 
     handle_file_spaces(buffer);
 
-	memset(&verb[0],0,strlen(&verb[0]));
+	memset(verb,0,sizeof(verb));
 	ptr = strtok(buffer," ");
 	if(ptr!=NULL){
+      if(strlen(ptr) >= sizeof(verb)) return -1;
 	  if(strlen(ptr)>4){
 	    strcpy(&verb[0],clip(ptr));
 	  }else{
@@ -791,8 +771,13 @@ int pass(SOCKET sockfd, ftp_session* session, const char* value){
 
         int r,ret;
         char* buffer = (char*)malloc(256);
-	strcpy(&session->pass[0],value);
-	if(login(session)==0){
+	session->cred = 0;
+    corny_secret_clear(session->pass, sizeof(session->pass));
+    int valid = value && strlen(value) < sizeof(session->pass);
+    if (valid) strcpy(session->pass, value);
+    int logged_in = valid && login(session) == 0;
+    corny_secret_clear(session->pass, sizeof(session->pass));
+    if (logged_in){
 	  ret=1;
           strcpy(buffer,"230 Login successful.\r\n");
 	}else{
@@ -811,8 +796,12 @@ int user(SOCKET sockfd, ftp_session* session, const char* value){
 
 	int r;
 	char* buffer = (char*)malloc(256);
-	strcpy(&session->user[0],value);
-	strcpy(buffer,"331 Please, specify the password.\r\n");
+	session->cred = 0;
+    session->user[0] = 0;
+    if (value && corny_username_valid(value)) {
+        strcpy(session->user, value);
+        strcpy(buffer,"331 Please, specify the password.\r\n");
+    } else strcpy(buffer, "501 Invalid username.\r\n");
 	r=sock_write(sockfd, buffer, strlen(buffer),session->tls);
 	free(buffer);
 
@@ -821,22 +810,21 @@ int user(SOCKET sockfd, ftp_session* session, const char* value){
 
 int login(ftp_session* session){
 
-	char* passwd;
-	char buffer[128];
+	char path[4096];
 
 	if(anonymous_allowed && (strcmp(&session->user[0],ANONYMOUS)==0)){
 	  set_cred(session,READ);
 	  return 0;
 	}
-	else {
-	  set_cred(session,READ);
-	  set_cred(session,WRITE);
-	}
-	passwd=find_user_passwd(&session->user[0],&buffer[0],128);
-	if(passwd==NULL) return -1;
-	return strcmp(passwd,crypt(&session->pass[0],SALT));
+	const char *home = getenv("CORNELIA_HOME");
+    if (!home) return -1;
+    int n = snprintf(path, sizeof(path), "%s/conf/ftp.passwd", home);
+    if (n < 0 || (size_t)n >= sizeof(path)) return -1;
+    if (corny_password_file(path, session->user, session->pass) != 1) return -1;
+    set_cred(session,READ);
+    set_cred(session,WRITE);
+    return 0;
 
-  return -1;
 }
 
 void handle_session(unsigned int sockfd, ftp_session* session){
@@ -857,11 +845,10 @@ void handle_session(unsigned int sockfd, ftp_session* session){
 
 	while(loop){
 	  memset(buffer,0,1024);
-	  r=sock_read(sockfd,buffer,1024,session->tls);
+	  r=sock_read(sockfd,buffer,1023,session->tls);
 	  if(r<1) {
 	   break;
 	  }
-      if(trace) printf("%s\n", buffer);
 	  r=parse_request(sockfd, buffer, session);
 	  if(r<1) loop=0;
 	}

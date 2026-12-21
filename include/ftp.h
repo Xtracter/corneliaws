@@ -21,7 +21,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #ifndef _CORNY_FTP_
 #define _CORNY_FTP_
 
-#include "mkpasswd.h"
+#include "password.h"
 #include "misc.h"
 #include <stdio.h>
 #include <unistd.h>
@@ -33,7 +33,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include <ifaddrs.h>
 #include <netinet/in.h>
 #include <sys/stat.h>
-#include <crypt.h>
+
 /*
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -107,7 +107,7 @@ typedef struct _ftp_session_ {
         int pasv_sockfd;
         char* tmp_value;
         char user[64];
-        char pass[64];
+        char pass[CORNY_PASSWORD_MAX+1];
         unsigned int cred;
 	void* tls;
 	void* ctx;

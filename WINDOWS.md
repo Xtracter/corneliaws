@@ -1,24 +1,25 @@
-# CorneliaWS — Windows native preview 2 (CGI)
+# CorneliaWS — Windows native preview 3 (authentication)
 
 Baseline Git commit: `7903cc0b8cce24fd0ae3d327583349939df06462` (New cert fix).
-This update extends the working Windows preview 1 with native CGI.
+This update extends the working Windows preview 2 with cross-platform password authentication. See [AUTH.md](AUTH.md) for the new format, CMD migration commands and auth tests.
 Target: 64-bit Windows 10/11, C99, Winsock2. No WSL, Cygwin or MSYS runtime needed.
 
-## Upgrade from your working preview 1
+## Upgrade from your working preview 2
 
-1. Stop Cornelia with Ctrl+C.
-2. Back up any changes you made to `conf/corny-windows.conf`.
-3. Extract this ZIP **into your existing working Cornelia directory**; it
-   contains the updated source, binaries, config and the example CGI. The ZIP
-   does not contain your existing `www` files, keys, certificates or passwords.
-   It can also be overlaid on the original baseline Git repository (create a
-   branch first). Review any differences before overwriting local changes.
-4. Keep your existing `cert/windows-cert.pem` and `cert/windows-key.pem`.
-5. Start HTTP in PowerShell:
+1. Stop Cornelia with Ctrl+C. Back up your modified configuration.
+2. Extract the update into your existing `windows-port` checkout. It
+   contains only updated source, tests and native binaries, not existing
+   site files, keys, passwords, or OpenSSL DLLs.
+3. Keep your existing `cert/windows-cert.pem` and `cert/windows-key.pem`,
+   plus the matching preview 2 `libssl-3-x64.dll` and `libcrypto-3-x64.dll`.
+4. Follow [AUTH.md](AUTH.md) to generate a new password file, then start
+   from Command Prompt:
 
-   ```powershell
-   .\bin\cornelia-windows.cmd http
+   ```bat
+   bin\cornelia-windows.cmd tls
    ```
+
+Local HTTP is still available with `bin\cornelia-windows.cmd http`.
 
 Open these URLs:
 
@@ -95,7 +96,8 @@ server.max_post_data=2097152
   be verified on Windows; the package does not install either interpreter.
 - Do not use `[shell]` on Windows. The CGI process is created directly;
   no cmd.exe, PowerShell, PATH search, or user-supplied command-line arguments.
-- Authentication realms, /admin, /rest and protected paths remain denied.
+- Configured authentication realms use Basic authentication with the new
+  PBKDF2 password format. Unconfigured /admin and /rest remain denied.
   CGI is disabled if the CGI mappings are removed.
 - CGI programs must be kept outside the static document root. Mapped
   extensions are denied by static serving, including mapped .php files.
@@ -140,7 +142,7 @@ Write CGI headers, a blank line, then the body. Stderr goes separately to
   body framing, socket_write and TLS transport are shared with Linux.
 - `src/windows_cgi.c` resolves a CGI program through a canonical Windows
   file handle, verifies that it is the intended file directly inside the
-  CGI directory, rejects reparse points, hardlinks and protected paths,
+  CGI directory, rejects reparse points and hardlinks, checks the configured realms,
   and creates a suspended child. It assigns it to a nested Windows Job
   Object so timeout and shutdown terminate the CGI and its descendants.
 - The child inherits **only** its three standard handles. It receives
@@ -169,7 +171,7 @@ Write CGI headers, a blank line, then the body. Stderr goes separately to
   An HTTP/1.1 bounded CGI POST may use Expect: 100-continue.
 - No CGI gzip on Windows yet; the existing Linux streaming/gzip pipeline
   is unchanged. No request-body chunk decoding, PUT/DELETE application
-  writes, directory listing, authentication, FTP/FTPS, virtual routes or proxy.
+  writes, directory listing, FTP/FTPS, virtual routes or proxy.
 
 **Security boundary:** this remains a loopback-only development preview.
 CGI programs are executable code running with the same Windows account as
@@ -177,7 +179,7 @@ Cornelia, not sandboxed. They can do whatever that account can do. Do not
 put untrusted executables in cgi-bin, run the server as Administrator, or
 expose the listener through a public reverse proxy. Browser-origin requests
 to local CGI are possible even without CORS. Do not place sensitive write
-operations behind these unauthenticated CGI routes. Only ordinary ASCII
+operations in CGI routes without application authorization and CSRF protection. Only ordinary ASCII
 URL path names and ordinary local filesystem paths are supported.
 
 See Microsoft Learn for Windows handle inheritance, environment blocks
@@ -221,13 +223,11 @@ Windows application (for example one of the checked-in Linux CGI binaries).
   CGI GET, binary POST with gzip, custom status/body, keep-alive, HEAD and
   shutdown passed.
 - Native Windows preview 1 HTTP and TLS were verified by Fred on Windows.
-  **Preview 2 native CGI runtime remains unverified** in the development
-  workspace; Wine cannot run here because Unix-domain socket creation
-  is blocked. In particular CreateProcess, nested jobs, pipes, timeout,
-  optional interpreters, and shutdown still need the Windows smoke run.
+  **Preview 2 native CGI HTTP/TLS smoke tests passed on Fred’s Windows PC**
+  (symlink test skipped for lack of permission). Preview 3 native Windows
+  runtime remains unverified; run the new auth smoke tests in AUTH.md.
 
 ## Next milestone
 
-Once Windows CGI is confirmed, modern cross-platform authentication,
-authorized writes and streaming/gzip can be added without expanding
-the public exposure of the development listener.
+After native Windows authentication is verified, consider authorized writes
+and streaming/gzip without expanding the public exposure of the development listener.

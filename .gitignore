@@ -8,3 +8,8 @@
 /cgi-bin/hello-win.cgi
 /tests/cgi-fixture.cgi
 /tests/__pycache__/
+
+/bin/mkpasswd.exe
+/conf/*.passwd
+/conf/*.passwd.*
+/log/*.log

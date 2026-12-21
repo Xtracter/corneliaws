@@ -8,21 +8,22 @@ OPENSSL_CPPFLAGS ?=
 OPENSSL_LDFLAGS ?=
 OPENSSL_LIBS ?= -lssl -lcrypto
 
-SOURCES = src/webs.c src/base64.c src/conf.c src/misc.c src/platform_win.c src/windows_static.c src/windows_cgi.c src/cgi_response.c
+SOURCES = src/webs.c src/base64.c src/conf.c src/misc.c src/platform_win.c src/windows_static.c src/windows_cgi.c src/cgi_response.c src/password.c src/http_auth.c
 HEADERS = $(wildcard include/*.h)
 
-.PHONY: all http tls cgi-demo cgi-test clean
-all: http cgi-demo
-http: bin/cornelia_d.exe
+.PHONY: all http tls cgi-demo cgi-test mkpasswd clean
+all: http cgi-demo mkpasswd
+http: bin/cornelia_d.exe bin/mkpasswd.exe
 tls: bin/cornelia_tls.exe
+mkpasswd: bin/mkpasswd.exe
 cgi-demo: cgi-bin/hello-win.cgi
 cgi-test: tests/cgi-fixture.cgi
 
 bin/cornelia_d.exe: $(SOURCES) $(HEADERS) makefile.windows
-	$(CC) -std=c99 -D_WIN32_WINNT=0x0601 -DNO_SSL $(CPPFLAGS) $(CFLAGS) $(SOURCES) -o $@ $(LDFLAGS) -lws2_32
+	$(CC) -std=c99 -D_WIN32_WINNT=0x0601 -DNO_SSL $(CPPFLAGS) $(CFLAGS) $(SOURCES) -o $@ $(LDFLAGS) -lws2_32 -lbcrypt
 
 bin/cornelia_tls.exe: $(SOURCES) $(HEADERS) makefile.windows
-	$(CC) -std=c99 -D_WIN32_WINNT=0x0601 $(CPPFLAGS) $(OPENSSL_CPPFLAGS) $(CFLAGS) $(SOURCES) -o $@ $(LDFLAGS) $(OPENSSL_LDFLAGS) $(OPENSSL_LIBS) -lws2_32
+	$(CC) -std=c99 -D_WIN32_WINNT=0x0601 $(CPPFLAGS) $(OPENSSL_CPPFLAGS) $(CFLAGS) $(SOURCES) -o $@ $(LDFLAGS) $(OPENSSL_LDFLAGS) $(OPENSSL_LIBS) -lws2_32 -lbcrypt
 
 cgi-bin/hello-win.cgi: cgi-bin/hello-win.c makefile.windows
 	$(CC) -std=c99 $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
@@ -30,5 +31,8 @@ cgi-bin/hello-win.cgi: cgi-bin/hello-win.c makefile.windows
 tests/cgi-fixture.cgi: tests/cgi-fixture.c makefile.windows
 	$(CC) -std=c99 $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
+bin/mkpasswd.exe: src/mkpasswd.c src/password.c include/password.h makefile.windows
+	$(CC) -std=c99 -D_WIN32_WINNT=0x0601 $(CPPFLAGS) $(CFLAGS) src/mkpasswd.c src/password.c -o $@ $(LDFLAGS) -lbcrypt
+
 clean:
-	rm -f bin/cornelia_d.exe bin/cornelia_tls.exe cgi-bin/hello-win.cgi tests/cgi-fixture.cgi
+	rm -f bin/mkpasswd.exe bin/cornelia_d.exe bin/cornelia_tls.exe cgi-bin/hello-win.cgi tests/cgi-fixture.cgi

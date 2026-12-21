@@ -3,6 +3,7 @@
  * Windows file names and final-path validation belong here, not in Linux CGI.
  */
 #include "../include/platform_win.h"
+#include "../include/http_auth.h"
 #include "../include/misc.h"
 #include <stdint.h>
 #include <inttypes.h>
@@ -63,22 +64,6 @@ int corny_win_parse_target(const char *target, http_request *request) {
     return 0;
 }
 
-int corny_win_protected_path(const char *uri, const server_conf *conf, int cgi) {
-    static const char *blocked[] = {"/admin", "/rest", "/cgi-bin", NULL};
-    for (int i = 0; blocked[i]; ++i) {
-        if (cgi && !_stricmp(blocked[i], "/cgi-bin")) continue;
-        size_t n = strlen(blocked[i]);
-        if (!_strnicmp(uri, blocked[i], n) && (!uri[n] || uri[n] == '/')) return 1;
-    }
-    for (int i = 0; i < MAX_AUTH_REALMS && conf->auth[i]; ++i) {
-        const char *path = conf->auth[i]->path;
-        size_t n = strlen(path);
-        /* Empty/invalid auth path must not silently expose files. */
-        if (!n || path[0] != '/' || !_strnicmp(uri, path, n)) return 1;
-    }
-    return 0;
-}
-
 static const char *mime_type(const char *path) {
     static const struct { const char *extension, *type; } types[] = {
         {".html", "text/html; charset=utf-8"}, {".htm", "text/html; charset=utf-8"},
@@ -108,10 +93,11 @@ int corny_win_send_headers(http_request *request, const char *status,
         "%s %s\r\nServer: CorneliaWS/2.0\r\nDate: %s\r\n"
         "Allow: %s\r\nContent-Type: %s\r\n"
         "%sConnection: %s\r\n"
-        "X-Content-Type-Options: nosniff\r\n\r\n",
+        "X-Content-Type-Options: nosniff\r\n%s\r\n",
         !strcmp(request->httpv, "HTTP/1.0") ? "HTTP/1.0" : "HTTP/1.1",
         status, date, cgi ? "GET, HEAD, POST, OPTIONS" : "GET, HEAD, OPTIONS",
-        type, length, request->connection);
+        type, length, request->connection,
+        request->authenticated_realm ? "Cache-Control: private, no-store\r\n" : "");
     if (n <= 0 || (size_t)n >= sizeof(header) ||
         socket_write(request, header, n) != n) {
         strcpy(request->connection, "close"); return -1;
@@ -134,7 +120,7 @@ static int final_path(HANDLE h, char *buffer, DWORD size) {
     return n && n < size ? 0 : -1;
 }
 
-static HANDLE open_static(const server_conf *conf, const char *uri,
+static HANDLE open_static(const http_request *request, const server_conf *conf, const char *uri,
                           char *resolved, const char **status) {
     char candidate[WIN_PATH_CAP], root[WIN_PATH_CAP], actual[WIN_PATH_CAP];
     HANDLE file = INVALID_HANDLE_VALUE;
@@ -187,7 +173,7 @@ static HANDLE open_static(const server_conf *conf, const char *uri,
        a sensitive path. Hard links are denied as well. */
     http_request canonical = {0};
     if (info.nNumberOfLinks != 1 || corny_win_parse_target(resolved, &canonical) ||
-        corny_win_protected_path(resolved, conf, 0) || !mime_type(candidate) ||
+        (corny_auth_prefix(resolved, "/cgi-bin") || !corny_auth_canonical(request, conf, resolved)) || !mime_type(candidate) ||
         !mime_type(resolved) || corny_win_cgi_extension(conf, candidate) ||
         corny_win_cgi_extension(conf, resolved)) goto reject;
     goto done;
@@ -203,7 +189,7 @@ done:
 void corny_win_static_response(http_request *request, const server_conf *conf) {
     char uri[WIN_PATH_CAP], resolved[WIN_PATH_CAP];
     int n = snprintf(uri, sizeof(uri), "%s%s", request->path, request->file);
-    if (n < 0 || (size_t)n >= sizeof(uri) || corny_win_protected_path(uri, conf, 0)) {
+    if (n < 0 || (size_t)n >= sizeof(uri) || corny_auth_prefix(uri, "/cgi-bin")) {
         corny_win_status_response(request, "403 Forbidden", 0); return;
     }
     if (!strcmp(request->method, "OPTIONS")) {
@@ -214,7 +200,7 @@ void corny_win_static_response(http_request *request, const server_conf *conf) {
     }
 
     const char *error;
-    HANDLE file = open_static(conf, uri, resolved, &error);
+    HANDLE file = open_static(request, conf, uri, resolved, &error);
     if (file == INVALID_HANDLE_VALUE) { corny_win_status_response(request, error, 0); return; }
     LARGE_INTEGER size;
     if (!GetFileSizeEx(file, &size) || size.QuadPart < 0) {

@@ -122,7 +122,7 @@ typedef struct auth_t {
 
         char realm[128];
         char path[1024];
-        char base64auth[256];
+        char password_file[256];
 
 } auth_conf;
 
@@ -148,6 +148,9 @@ typedef struct http_request_t {
         char  query_string[2048];
         char  httpv[12];
         char  clientIP[16];
+        char  auth_target[2048];
+        char  authenticated_user[64];
+        const auth_conf *authenticated_realm;
         char  clientDomain[1024];
         char* headers[MAX_HTTP_HEADERS];
         int   headers_len;
@@ -222,9 +225,6 @@ char* get_head(http_response* response, char* head, char* code, int skipcl, int 
 int   exec_cgi(http_response* response, const char* exe_ptr);
 int   write_plain_file(const http_response* response, int len, char*path, char* fil);
 char* getExecutable(const char* file);
-char* get_user(const char* basic, char* buff);
-int   get_user_pass_from_file(const char* file, const char* base64);
-int   handle_auth(http_request* request);
 void  exec_response(http_request *request);
 int   handle_virtual_files(http_request* request);
 int   parse_http(char* buffer, http_request* request);

@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory(prefix="CorneliaSmoke-") as directory:
 
         for method, path, expected in [
             ("GET", "/sub/", 200), ("GET", "/missing.txt", 404),
-            ("GET", "/ADMIN/index.html", 403), ("GET", "/rest/index.html", 403),
+            ("GET", "/ADMIN/index.html", 401), ("GET", "/rest/index.html", 401),
             ("GET", "/test.php", 403), ("GET", "/hardlink.txt", 403),
             ("GET", "/../private.txt", 400), ("GET", "/%2e%2e/private.txt", 400),
             ("GET", "/data.json:secret", 400), ("GET", "/CON.txt", 400),

@@ -25,9 +25,11 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 	/Fredrik.
 */
 #define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 
 #include "../include/webs.h"
-#include "../include/mkpasswd.h"
+#include "../include/password.h"
+#include "../include/http_auth.h"
 #include "../include/tls.h"
 #include "../include/ssl.h"
 #include "../include/conf.h"
@@ -590,6 +592,8 @@ int handle_proxy(int sockfd, http_request* request){
 
 	if(c_debug) printf("\n");
         for(int i=0;i<request->headers_len; i++){
+            if (!strncasecmp(request->headers[i], "Authorization=", 14) ||
+                !strncasecmp(request->headers[i], "Proxy-Authorization=", 20)) continue;
                 memset(buffer,0,BUFF_SIZE);
 		if(strstr(request->headers[i],"Connection=")!=NULL){
                   sprintf(buffer,"Connection: close\n");
@@ -870,7 +874,9 @@ void send_list_dir(http_request* request){
 	  sprintf(dir,"%sContent-Length: %d\r\n", &head[0], (int)strlen(buffer)+(int)strlen(tmp)+14);
 
 	  socket_write(request,dir,strlen(dir));
+          if (request->authenticated_realm) socket_write(request, "Cache-Control: private, no-store\r\n", sizeof("Cache-Control: private, no-store\r\n")-1);
           socket_write(request,"\r\n",2);
+          if (!strcmp(request->method, HTTP_HEAD)) return;
 	  socket_write(request,tmp,strlen(tmp));
           socket_write(request, buffer, strlen(buffer));
 	  socket_write(request, "</body></html>", 14);
@@ -1003,6 +1009,7 @@ char* get_head(http_response* response, char* head, char* code, int skipcl, int 
 	}
 	sprintf(tmp,"%s: %s\r\n", "Connection", response->request->connection[0] ? response->request->connection : "close");
 	strcat(head,tmp);
+    if (response->request->authenticated_realm) strcat(head, "Cache-Control: private, no-store\r\n");
 
  return head;
 }
@@ -1236,7 +1243,8 @@ int write_chunked(int fd, http_request *request, int gzip) {
     if (n < 0 || (size_t)n >= sizeof(status_line) || cgi_text(request, status_line))
         goto done;
     get_formated_date(date, sizeof(date));
-    if (cgi_header(request, "Server", serv_conf.server_name) ||
+    if ((request->authenticated_realm && cgi_header(request, "Cache-Control", "private, no-store")) ||
+        cgi_header(request, "Server", serv_conf.server_name) ||
         cgi_header(request, "Date", date) ||
         cgi_header(request, "Connection",
                    !strcasecmp(request->connection, "keep-alive") ? "keep-alive" : "close"))
@@ -1407,106 +1415,7 @@ char* getExecutable(const char* file){
  return NULL;
 }
 
-char* get_user(const char* basic, char* buff){
-
-	char* ptr;
-	if((ptr=strstr(basic,":"))!=NULL){
-	  int i=ptr-basic;
-	  strcpy(buff, basic);
-	  buff[i] = '\0';
-	}
-
-  return buff;
-}
-
-char* get_passwd(const char* basic){
-	return strstr(basic,":")+1;
-}
-
-int get_user_pass_from_file(const char* file, const char* base64){
-
-	FILE* fd;
-	int ret=0;
-	char buffer[128];
-	if((fd=fopen(file,"r"))!=NULL){
-	 while((fgets(buffer, 128, fd))!=NULL){
-	  if(strcmp(clip(buffer), base64)==0){
-	   ret=1;
-	  }
- 	 }
-	 fclose(fd);
-	}
-
- return ret;
-}
-
 #ifndef _WIN32
-/* Return the verified username only after successful authentication. */
-static int handle_auth_user(http_request* request, char* remote_user,
-                            size_t remote_user_size) {
-    char tmp[4096];
-    char cmp[4096];
-    remote_user[0] = '\0';
-
-    for (int n = 0; serv_conf.auth[n] != NULL; n++) {
-        if (startsw(request->path, serv_conf.auth[n]->path)) continue;
-
-        const char* basic = get_header(request, AUTHORIZATION);
-        if (basic && strncasecmp(basic, "Basic ", 6) == 0) {
-            int len = 0;
-            char* decode = (char*)base64_decode(
-                (unsigned char*)basic + 6, strlen(basic + 6), &len);
-
-            if (decode && len > 0 && (size_t)len < sizeof(tmp) &&
-                !memchr(decode, '\0', (size_t)len)) {
-                memcpy(tmp, decode, (size_t)len);
-                tmp[len] = '\0';
-                char* colon = strchr(tmp, ':');
-                if (colon && colon != tmp) {
-                    *colon = '\0';
-                    const char* hash = crypt(colon + 1, SALT);
-                    if (hash && strlen(tmp) < remote_user_size) {
-                        int written = snprintf(cmp, sizeof(cmp), "%s:%s", tmp, hash);
-                        if (written >= 0 && (size_t)written < sizeof(cmp)) {
-                            int valid = 0;
-                            if (strstr(serv_conf.auth[n]->base64auth, ".passwd")) {
-                                char path[4096];
-                                int count = snprintf(path, sizeof(path), "%s/conf/%s",
-                                    serv_conf.workdir, serv_conf.auth[n]->base64auth);
-                                if (count >= 0 && (size_t)count < sizeof(path))
-                                    valid = get_user_pass_from_file(path, cmp);
-                            } else {
-                                valid = strcmp(serv_conf.auth[n]->base64auth, cmp) == 0;
-                            }
-                            if (valid) {
-                                strcpy(remote_user, tmp);
-                                free(decode);
-                                return AUTH_OK;
-                            }
-                        }
-                    }
-                }
-            }
-            free(decode);
-        }
-
-        strcpy(request->connection, "close");
-        strcpy(tmp, "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n");
-        socket_write(request, tmp, strlen(tmp));
-        snprintf(tmp, sizeof(tmp), "WWW-Authenticate: Basic realm=%s\r\n\r\n",
-                 serv_conf.auth[n]->realm);
-        socket_write(request, tmp, strlen(tmp));
-        socket_write(request, unauthorized, strlen(unauthorized));
-        return AUTH_REQUEST_SENT;
-    }
-    return AUTH_OK;
-}
-
-int handle_auth(http_request* request) {
-    char remote_user[2048];
-    return handle_auth_user(request, remote_user, sizeof(remote_user));
-}
-
 /* Append trusted authentication metadata to the CGI environment. */
 static int append_cgi_auth(http_response* response, const char* remote_user) {
     if (!remote_user[0]) return 0;
@@ -1646,27 +1555,13 @@ void exec_response(http_request *request){
 
 	char tmp[8192];
 	char ext[128];
-	int auth_mode=-1;
 	char* exe_ptr;
 	http_response response;
 	memset(&response,0,sizeof(http_response));
 	response.envp[0]=NULL;
 	response.request=request;
 
-	char remote_user[2048];
-	auth_mode=handle_auth_user(request, remote_user, sizeof(remote_user));
-	switch(auth_mode){
-	 case AUTH_REQUEST_SENT:
-          strcpy(request->connection, "close");
-	  return;
-	 case BAD_AUTH:
-          strcpy(request->connection, "close");
-	  //send_bad_auth(request);
-	  return;
-	}
-
-
-  	if(strcmp(request->method,HTTP_PUT)!=0) response.content_length = get_file_size(request);
+    if(strcmp(request->method,HTTP_PUT)!=0) response.content_length = get_file_size(request);
 	strcpy(&response.content_type[0],get_content_type(&request->file[0], &ext[0]));
 
 	if(c_debug) printf("[content-length read]\n");
@@ -1676,7 +1571,7 @@ void exec_response(http_request *request){
 	  send_bad_request(&response, D_404_NOT_FOUND);
 	}else{
 	  parse_env(&response);
-	  if (append_cgi_auth(&response, remote_user) != 0) {
+	  if (append_cgi_auth(&response, request->authenticated_user) != 0) {
 	    send_internal_error(&response);
 	    free_response(&response);
 	    return;
@@ -1806,19 +1701,40 @@ int parse_http(char* buffer, http_request* request){
 	if(ptr==NULL || strlen(ptr) >= sizeof(request->method)) return -1;
 	strcpy(&request->method[0],ptr);
 
-	ptr=strtok(NULL," ");
-	if(ptr==NULL) return -1;
+    char *target = strtok(NULL, " ");
+    if (!target) return -1;
+
+    /* Capture the protocol before validating the path so even rejected
+       request targets receive the correct response version and HEAD behavior. */
+    ptr = strtok(NULL, " ");
+    if (!ptr || strlen(ptr) >= sizeof(request->httpv)) return -1;
+    strcpy(request->httpv, ptr);
+#ifdef _WIN32
+    if (strtok(NULL, " ") != NULL) return -1;
+#endif
+    ptr = target;
+    size_t target_len = strcspn(ptr, "?");
+    if (!target_len || target_len >= sizeof(request->auth_target)) return -1;
+    memcpy(request->auth_target, ptr, target_len);
+    request->auth_target[target_len] = 0;
 #ifdef _WIN32
     if (corny_win_parse_target(ptr, request) != 0) return -1;
 #else
-	split(ptr, &request->path[0], &request->file[0], &request->query_string[0], MAX_QUERYSTRING);
+	if (!corny_auth_path_valid(request->auth_target)) return -1;
+    const char *last_slash = strrchr(request->auth_target, '/');
+    if (!last_slash || strlen(last_slash+1) >= sizeof(request->file)) return -1;
+    size_t path_len = (size_t)(last_slash - request->auth_target) + 1;
+    memcpy(request->path, request->auth_target, path_len);
+    request->path[path_len] = 0;
+    strcpy(request->file, last_slash+1);
+    const char *query = strchr(ptr, '?');
+    if (query) {
+        if (strlen(query+1) >= sizeof(request->query_string)) return -1;
+        strcpy(request->query_string, query+1);
+    }
 #endif
 
-	ptr=strtok(NULL," ");
-	if(ptr==NULL || strlen(ptr) >= sizeof(request->httpv)) return -1;
-	strcpy(&request->httpv[0],ptr);
 #ifdef _WIN32
-    if (strtok(NULL, " ") != NULL) return -1;
     return 0;
 #else
 
@@ -1829,7 +1745,7 @@ int parse_http(char* buffer, http_request* request){
 	if(handle_virtual_files(request) && c_debug) printf("Virtual file is active\n");
 
 	if(strlen(&request->file[0])==0) {
-	    return -1;
+	    return 1;
 	}
 
 	if(c_debug) printf("[exit parse_http]\n");
@@ -1844,7 +1760,11 @@ void dump_request(http_request* r){
 	printf("%s\n", r->request);
 	while(1){
 	 if(r->headers[n]==NULL) break;
-	 printf("%s\n", r->headers[n++]);
+	 if (!strncasecmp(r->headers[n], "Authorization=", 14) ||
+         !strncasecmp(r->headers[n], "Proxy-Authorization=", 20))
+         printf("[credential header redacted]\n");
+     else printf("%s\n", r->headers[n]);
+     ++n;
 	}
 }
 
@@ -2059,6 +1979,47 @@ int exec_request(corny_socket sockfd, char* clientIP, void* cSSL){
     return exec_request_limited(sockfd, clientIP, cSSL, 0);
 }
 
+#ifndef _WIN32
+/* The auth preview refuses filesystem aliases when realms exist. The document
+   root and CGI location are trusted administrator configuration. Linux
+   still uses its legacy path-based IO; the site must not be writable by
+   untrusted local users. */
+static int linux_auth_file(http_request *request) {
+    if (!serv_conf.auth[0]) return 1;
+    char root[MAX_FILE_PATH], actual[MAX_FILE_PATH], expected[MAX_FILE_PATH];
+    char candidate[MAX_FILE_PATH], logical[MAX_FILE_PATH];
+    if (!realpath(request->virtual_path, root)) return 0;
+    const char *path = request->path;
+    int cgi = !strncmp(request->auth_target, CGI_BIN, strlen(CGI_BIN));
+    if (cgi) {
+        if (strcmp(path, serv_conf.cgi_bin)) return 0;
+        int n = snprintf(candidate, sizeof(candidate), "%s%s", root, path);
+        if (n < 0 || (size_t)n >= sizeof(candidate) || !realpath(candidate, root)) return 0;
+        path = "/";
+    }
+    int n = snprintf(logical, sizeof(logical), "%s%s", cgi ? CGI_BIN : path, request->file);
+    if (n < 0 || (size_t)n >= sizeof(logical) ||
+        !corny_auth_canonical(request, &serv_conf, logical)) return 0;
+    n = snprintf(expected, sizeof(expected), "%s%s%s", root, path, request->file);
+    if (n < 0 || (size_t)n >= sizeof(expected)) return 0;
+    size_t len = strlen(expected);
+    while (len > 1 && expected[len-1] == '/') expected[--len] = 0;
+    if (!realpath(expected, actual)) {
+        /* Missing files are harmless; for PUT, validate the parent. */
+        if (errno != ENOENT && errno != ENOTDIR) return 0;
+        if (strcmp(request->method, HTTP_PUT)) return 1;
+        char *slash = strrchr(expected, '/');
+        if (!slash || slash == expected) return 0;
+        *slash = 0;
+        return realpath(expected, actual) && !strcmp(expected, actual);
+    }
+    if (strcmp(expected, actual)) return 0;
+    struct stat st;
+    return stat(actual, &st) == 0 &&
+           (S_ISDIR(st.st_mode) || (S_ISREG(st.st_mode) && st.st_nlink == 1));
+}
+#endif
+
 static int exec_request_limited(corny_socket sockfd, char* clientIP, void* cSSL, int last){
 
 
@@ -2076,9 +2037,7 @@ static int exec_request_limited(corny_socket sockfd, char* clientIP, void* cSSL,
 	request.sockfd = sockfd;
 	request.cSSL = cSSL;
     strcpy(request.connection, "close");
-#ifdef _WIN32
     snprintf(request.clientIP, sizeof(request.clientIP), "%s", clientIP);
-#endif
 
 	memset(buffer,0,2048);
 
@@ -2095,20 +2054,12 @@ static int exec_request_limited(corny_socket sockfd, char* clientIP, void* cSSL,
 	strcpy(&request.virtual_path[0],&serv_conf.www_root[0]);
 	memset(tmp,0,4048);
 
-	int parse_h = parse_http(buffer,&request);
-#ifdef _WIN32
-    if (parse_h < 0) {
-        cgi_error(&request, "400 Bad Request");
-        return CONN_CLOSE;
-    }
-#endif
+    int parse_h = parse_http(buffer, &request);
 
-	// Handle directoery request without trailing '/'.
-	if(c_debug) printf("[handle dir request]\n");
-
-
-
-	if(c_debug) printf("[exit parse_http]\n");
+    /* Consume the bounded header section even if the request target was
+       rejected. Closing a Winsock TCP socket with unread request headers
+       can reset the connection before the client receives the 400 body.
+       Invalid targets still never reach authentication or routing. */
 
 	while((r=readline(&request,buffer,1024))>0){
 	 if(request.headers_len>=MAX_HTTP_HEADERS) {
@@ -2123,40 +2074,44 @@ static int exec_request_limited(corny_socket sockfd, char* clientIP, void* cSSL,
          return CONN_CLOSE;
      }
     }
-    if (r < 0 || (strcmp(request.httpv, "HTTP/1.1") &&
-                  strcmp(request.httpv, "HTTP/1.0"))) {
+    if (r < 0) {
+        free_request(&request);
+        return CONN_CLOSE;
+    }
+    if (parse_h < 0 || (strcmp(request.httpv, "HTTP/1.1") &&
+                        strcmp(request.httpv, "HTTP/1.0"))) {
+        cgi_error(&request, "400 Bad Request");
         free_request(&request);
         return CONN_CLOSE;
     }
     if(dump_req) dump_request(&request);
+    if (corny_auth_request(&request, &serv_conf, request.auth_target)) {
+        free_request(&request); return CONN_CLOSE;
+    }
 
 
 	if(c_debug) printf("[exit read_headers]\n");
 
 
 #ifndef _WIN32
+    /* Authorize URL and configured virtual-file destination independently.
+       CGI mapping is a trusted configured filesystem location, not a URL. */
+    char mapped[MAX_FILE_PATH];
+    int mapped_n = snprintf(mapped, sizeof(mapped), "%s%s", request.path, request.file);
+    if (mapped_n < 0 || (size_t)mapped_n >= sizeof(mapped) ||
+        (strncmp(request.auth_target, CGI_BIN, strlen(CGI_BIN)) &&
+         !corny_auth_path_valid(mapped))) {
+        cgi_error(&request, "403 Forbidden"); free_request(&request); return CONN_CLOSE;
+    }
+    if (strncmp(request.auth_target, CGI_BIN, strlen(CGI_BIN)) &&
+        corny_auth_request(&request, &serv_conf, mapped)) {
+        free_request(&request); return CONN_CLOSE;
+    }
     /* Endpoints and proxy responses remain close-only. */
     if (handle_user_enpoints(&request) == 1) {
         free_request(&request);
         return CONN_CLOSE;
     }
-
-	if(!is_regular_file(&serv_conf, &request) && strcmp(request.method,HTTP_PUT)!=0 && strcmp(request.method,HTTP_DELETE)!=0){
-	  sprintf(tmp,"%s%s/",&request.path[0],&request.file[0]);
-	  request.file[0]='\0';
-	  strcpy(request.path,tmp);
-	  parse_h=-1;
-	}
-
-
-	// Handle proxy relay.
-	if(serv_conf.v_proxys[0]!=NULL){
-	  if(handle_proxy(sockfd,&request)==0){
-  	        free_request(&request);
-		return CONN_CLOSE;
-	  }
-	  if(c_debug) printf("No proxy match continuing\n");
-	}
 
 	// Set virtual path if Host header matches.
 	if((host=get_header(&request,"Host="))!=NULL){
@@ -2170,9 +2125,31 @@ static int exec_request_limited(corny_socket sockfd, char* clientIP, void* cSSL,
 	  }
 	}
 
+	if(!is_regular_file(&serv_conf, &request) && strcmp(request.method,HTTP_PUT)!=0 && strcmp(request.method,HTTP_DELETE)!=0){
+	  snprintf(tmp, sizeof(tmp), "%s%s%s", request.path, request.file, request.file[0] ? "/" : "");
+      if (strlen(tmp) >= sizeof(request.path)) { cgi_error(&request, "400 Bad Request"); free_request(&request); return CONN_CLOSE; }
+	  request.file[0]='\0';
+	  strcpy(request.path,tmp);
+	  parse_h=-1;
+	}
+
+
+	// Handle proxy relay.
+	if(serv_conf.v_proxys[0]!=NULL && !request.authenticated_realm){
+	  if(handle_proxy(sockfd,&request)==0){
+  	        free_request(&request);
+		return CONN_CLOSE;
+	  }
+	  if(c_debug) printf("No proxy match continuing\n");
+	}
+
+
 	if(c_debug) printf("exit [read virtual_path]\n");
 
-	if(parse_h<0 && find_default_page(&request)==0){
+	if(parse_h != 0 && find_default_page(&request)==0){
+      if (!linux_auth_file(&request)) {
+          cgi_error(&request, "403 Forbidden"); free_request(&request); return CONN_CLOSE;
+      }
 	 if(c_debug) printf("[no default page]\n");
 	  if((strcmp(&serv_conf.allow_dir_listing[0],"yes"))==0){
 	    send_list_dir(&request);
@@ -2183,6 +2160,9 @@ static int exec_request_limited(corny_socket sockfd, char* clientIP, void* cSSL,
         return CONN_CLOSE;
     }
     if(c_debug) printf("[exit default page]\n");
+    if (!linux_auth_file(&request)) {
+        cgi_error(&request, "403 Forbidden"); free_request(&request); return CONN_CLOSE;
+    }
 
 #endif
 
@@ -2363,7 +2343,8 @@ void free_request(http_request* r){
 	int n = 0;
 	while(1){
 	 if(r->headers[n]==NULL) break;
-	 free(r->headers[n++]);
+	 if (!strncasecmp(r->headers[n], "Authorization=", 14) || !strncasecmp(r->headers[n], "Proxy-Authorization=", 20)) corny_secret_clear(r->headers[n], strlen(r->headers[n]));
+     free(r->headers[n++]);
 	}
 	if(r->post_data!=NULL) free(r->post_data);
 }
@@ -2633,7 +2614,8 @@ int main(int args, char* argv[]){
 	memset(&a_conf,0,sizeof(auth_conf));
 	if(c_debug) printf("\nDebug mode is on\n");
 
-	if(init_conf(&conf_file[0], &serv_conf)>-1){
+	int config_ok = init_conf(&conf_file[0], &serv_conf) == 0;
+    if(config_ok){
 
 	  if(uep!=NULL) add_user_endpoint(uep,&serv_conf);
 
@@ -2683,8 +2665,8 @@ int main(int args, char* argv[]){
 	free(internal_server_error);
 	free(forbidden);
 	free(unauthorized);
-
- return 0;
+    free_conf(&serv_conf);
+ return config_ok ? 0 : 1;
 }
 
 

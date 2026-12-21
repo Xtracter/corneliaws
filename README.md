@@ -77,6 +77,8 @@ Cornelia allows GET,POST,HEAD and OPTIONS default.<br>
 >Set config server.allow.http.put=yes if yu want to allow PUT.
 >Set config server.allow.http.delete=yes if yu want to allow DELETE.
 >Set confif server.rest.path=<allowed path> to restrict PUT and DELETE requests.
+Preview 3 (Windows branch): see [AUTH.md](AUTH.md) for the new PBKDF2 password format and migration. Existing DES password records no longer authenticate.
+
 Warning: Since PUT and DELETE writes to disk a PUT/DELETE path should be behind Basic-Authentication.
 <p>
 
