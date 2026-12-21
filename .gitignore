@@ -1,0 +1,10 @@
+# Native Windows build artifacts and local TLS keys
+/bin/cornelia_d.exe
+/bin/cornelia_tls.exe
+/bin/libssl-3-x64.dll
+/bin/libcrypto-3-x64.dll
+/cert/windows-key.pem
+/cert/windows-cert.pem
+/cgi-bin/hello-win.cgi
+/tests/cgi-fixture.cgi
+/tests/__pycache__/

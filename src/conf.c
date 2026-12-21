@@ -95,7 +95,7 @@ void print_server_conf(server_conf* serv){
 	  strcat(&realms[0],",");
 	  n++;
 	}
-	realms[strlen(&realms[0])-1]='\0';
+	if (realms[0]) realms[strlen(&realms[0])-1]='\0';
 	printf("auth.realms=%s\n", &realms[0]);
 
 	n=0;
@@ -169,7 +169,10 @@ void read_server_conf(FILE* fd, server_conf* serv){
 	 strcpy(&serv->default_page[0], ptr+20);
 	}
 	else if((ptr=strstr(buffer,"server.cgi-bin="))!=NULL){
-	 strcpy(&serv->cgi_bin[0], ptr+15);
+         if (strlen(ptr+15) >= sizeof(serv->cgi_bin)) {
+             fprintf(stderr, "server.cgi-bin path is too long.\n");
+             serv->cgi_bin[0] = 0;
+         } else strcpy(serv->cgi_bin, ptr+15);
 	}
 	else if((ptr=strstr(buffer,"server.port="))!=NULL){
 	 serv->port=atoi(ptr+12);
@@ -410,36 +413,37 @@ void read_content_types(FILE* fd, server_conf *serv){
 }
 
 
-void read_cgi_bin(FILE* fd, server_conf* serv){
+int read_cgi_bin(FILE* fd, server_conf* serv){
 
-    char* buffer = (char*)malloc(1024);
-    char* ptr;
-    int   n=0;
+    char buffer[1024];
+    int n = 0;
+    if (serv->exec_c[0]) goto invalid;
+    while (fgets(buffer, sizeof(buffer), fd)) {
+        if (!strchr(buffer, '\n') && !feof(fd)) goto invalid;
+        clip(buffer);
+        if (!strcmp(buffer, CGI_BIN_CONF)) return 0;
+        if (!buffer[0] || buffer[0] == '#') continue;
+        if (buffer[0] != '.') continue;
 
-   while(fgets(buffer,1024,fd)!=NULL){
+        char *value = strchr(buffer, '=');
+        if (!value) goto invalid;
+        *value++ = '\0';
+        if (strlen(buffer) >= sizeof(((cgi_exec*)0)->ext) ||
+            !*value || strlen(value) >= sizeof(((cgi_exec*)0)->exec) ||
+            n >= MAX_EXEC_DEF - 1) goto invalid;
+        cgi_exec *entry = calloc(1, sizeof(*entry));
+        if (!entry) goto invalid;
+        strcpy(entry->ext, buffer);
+        strcpy(entry->exec, value);
+        serv->exec_c[n++] = entry;
+        serv->exec_c[n] = NULL;
+    }
 
-        if(strcmp(clip(buffer),CGI_BIN_CONF)==0) break;
-	if(buffer[0]=='#') continue;
-
-	if(buffer[0]=='.'){
-	 ptr=strtok(buffer,"=");
-	 if(ptr!=NULL){
-	   serv->exec_c[n]=(cgi_exec*)malloc(sizeof(cgi_exec));
-	   memset(serv->exec_c[n],0,sizeof(cgi_exec));
-	   strcpy(&serv->exec_c[n]->ext[0],ptr);
-	   ptr=strtok(NULL,"=");
-	    if(ptr!=NULL){
-	      strcpy(&serv->exec_c[n]->exec[0],ptr);
-	    }
-	  n++;
-	 }
-	 serv->exec_c[n]=NULL;
-	}
-   }
-
-  free(buffer);
-
+invalid:
+    fprintf(stderr, "Invalid or unterminated [cgi_exec_conf] section.\n");
+    return -1;
 }
+
 
 void read_vhosts(FILE* fd, server_conf* serv){
 
@@ -610,7 +614,13 @@ int init_conf(const char* conf_file, server_conf* serv){
 	  if(strcmp(clip(buffer),SERVER_CONF)==0) read_server_conf(fd,serv);
 	  else if(strcmp(clip(buffer),AUTH_CONF)==0) read_auth_conf(fd,serv);
 	  else if(strcmp(clip(buffer),CONTENT_TYPE_CONF)==0) read_content_types(fd,serv);
-	  else if(strcmp(clip(buffer),CGI_BIN_CONF)==0) read_cgi_bin(fd,serv);
+	  else if(strcmp(clip(buffer),CGI_BIN_CONF)==0) {
+            if (read_cgi_bin(fd,serv)) {
+                fclose(fd);
+                free(buffer);
+                return -1;
+            }
+        }
 	  else if(strcmp(clip(buffer),VHOSTS_CONF)==0) read_vhosts(fd,serv);
 	  else if(strcmp(clip(buffer),VHOSTS_FILES)==0) read_vfiles(fd,serv);
 	  else if(strcmp(clip(buffer),VPROXYS_CONF)==0) read_proxy_targets(fd,serv);

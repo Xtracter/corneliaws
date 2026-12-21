@@ -1,0 +1,630 @@
+/*
+ * Native Windows CGI for CorneliaWS.
+ * This module is used only by the loopback Windows development listener.
+ * Configured CGI programs run with the Windows account of the server.
+ */
+#include "../include/platform_win.h"
+#include "../include/cgi_response.h"
+#include "../include/misc.h"
+#include <ctype.h>
+#include <limits.h>
+#include <stdlib.h>
+
+#define CGI_ROUTE "/cgi-bin/"
+#define CGI_TIMEOUT_MS 15000UL
+#define CGI_OUTPUT_LIMIT (8U * 1024U * 1024U)
+#define CGI_ENV_LIMIT 30000U
+#define CGI_PATH_CAP 4096
+
+static int absolute_exe(const char *p) {
+    size_t n = strlen(p);
+    return n >= 7 && ((p[0] >= 'A' && p[0] <= 'Z') ||
+                      (p[0] >= 'a' && p[0] <= 'z')) &&
+           p[1] == ':' && (p[2] == '/' || p[2] == '\\') &&
+           !_stricmp(p+n-4, ".exe") && !strchr(p, '"');
+}
+
+static const cgi_exec *mapping(const server_conf *conf, const char *filename) {
+    const char *ext = strrchr(filename, '.');
+    if (!ext) return NULL;
+    for (int i = 0; i < MAX_EXEC_DEF && conf->exec_c[i]; ++i)
+        if (!_stricmp(ext, conf->exec_c[i]->ext))
+            return conf->exec_c[i];
+    return NULL;
+}
+
+int corny_win_cgi_extension(const server_conf *conf, const char *filename) {
+    return mapping(conf, filename) != NULL;
+}
+
+int corny_win_cgi_config(const server_conf *conf) {
+    if (!conf->exec_c[0]) return 0;
+    if (!conf->cgi_bin[0]) {
+        fprintf(stderr, "Windows CGI needs server.cgi-bin (e.g. cgi-bin).\n");
+        return -1;
+    }
+    for (int i = 0; i < MAX_EXEC_DEF && conf->exec_c[i]; ++i) {
+        const cgi_exec *entry = conf->exec_c[i];
+        if (entry->ext[0] != '.' || !entry->ext[1]) goto invalid;
+        for (const char *p = entry->ext+1; *p; ++p)
+            if (!isalnum((unsigned char)*p)) goto invalid;
+        for (int j = 0; j < i; ++j)
+            if (!_stricmp(entry->ext, conf->exec_c[j]->ext)) goto invalid;
+        if (!strcmp(entry->exec, "[native]")) {
+            if (_stricmp(entry->ext, ".cgi") && _stricmp(entry->ext, ".exe"))
+                goto invalid;
+        } else if (!absolute_exe(entry->exec)) {
+            goto invalid;
+        }
+    }
+    return 0;
+invalid:
+    fprintf(stderr, "Invalid Windows CGI mapping. Use .cgi=[native], "
+                    ".exe=[native], or an absolute .exe interpreter path.\n");
+    return -1;
+}
+
+/* A flat, dedicated CGI directory. Never use extension matching to execute
+   ordinary web-root files. All protected realms remain denied. */
+int corny_win_cgi_route(const http_request *request, const server_conf *conf) {
+    if (!conf->cgi_bin[0] || _stricmp(request->path, CGI_ROUTE) ||
+        !request->file[0] || !mapping(conf, request->file)) return 0;
+    char uri[CGI_PATH_CAP];
+    int n = snprintf(uri, sizeof(uri), "%s%s", CGI_ROUTE, request->file);
+    return n > 0 && (size_t)n < sizeof(uri) &&
+           !corny_win_protected_path(uri, conf, 1);
+}
+
+static int final_dos_path(HANDLE h, char *out, DWORD cap) {
+    char path[CGI_PATH_CAP];
+    DWORD n = GetFinalPathNameByHandleA(h, path, sizeof(path),
+                                      FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    /* Use normal absolute drive paths; this preview intentionally excludes
+       UNC/extended/device paths and names outside the ordinary MAX_PATH limit. */
+    if (!n || n >= sizeof(path) || strncmp(path, "\\\\?\\", 4) ||
+        n < 7 || path[5] != ':' || path[6] != '\\' ||
+        n-4 >= cap || n-4 >= MAX_PATH) return -1;
+    memcpy(out, path+4, n-4+1);
+    return 0;
+}
+
+typedef struct {
+    HANDLE directory;
+    HANDLE file;
+    char root[MAX_PATH];
+    char script[MAX_PATH];
+} cgi_script;
+
+static void close_script(cgi_script *s) {
+    if (s->file != INVALID_HANDLE_VALUE) CloseHandle(s->file);
+    if (s->directory != INVALID_HANDLE_VALUE) CloseHandle(s->directory);
+}
+
+/* Pin both handles while the child runs. Reject reparse points, hardlinks,
+   aliases, hidden/system files, nonfiles and anything outside the CGI root. */
+static const char *resolve_script(const http_request *request,
+                                  const server_conf *conf, cgi_script *s) {
+    s->directory = CreateFileA(conf->cgi_bin, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    s->file = INVALID_HANDLE_VALUE;
+    if (s->directory == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ?
+            "404 Not Found" : "403 Forbidden";
+    }
+    BY_HANDLE_FILE_INFORMATION root_info;
+    if (!GetFileInformationByHandle(s->directory, &root_info) ||
+        !(root_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        final_dos_path(s->directory, s->root, sizeof(s->root)))
+        return "403 Forbidden";
+
+    HANDLE doc = CreateFileA(conf->www_root, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (doc != INVALID_HANDLE_VALUE) {
+        char doc_path[MAX_PATH];
+        int invalid_doc = final_dos_path(doc, doc_path, sizeof(doc_path));
+        CloseHandle(doc);
+        if (invalid_doc) return "403 Forbidden";
+        size_t doc_len = strlen(doc_path);
+        while (doc_len && doc_path[doc_len-1] == '\\') --doc_len;
+        /* CGI scripts must be outside the static document root. */
+        if (!_strnicmp(s->root, doc_path, doc_len) &&
+            (!s->root[doc_len] || s->root[doc_len] == '\\'))
+            return "403 Forbidden";
+    }
+
+    size_t len = strlen(s->root);
+    while (len > 3 && s->root[len-1] == '\\') s->root[--len] = '\0';
+    char candidate[MAX_PATH];
+    int n = snprintf(candidate, sizeof(candidate), "%s%s%s", s->root,
+                     s->root[len-1] == '\\' ? "" : "\\", request->file);
+    if (n <= 0 || (size_t)n >= sizeof(candidate)) return "403 Forbidden";
+
+    s->file = CreateFileA(candidate, GENERIC_READ, FILE_SHARE_READ, NULL,
+        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (s->file == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ?
+            "404 Not Found" : "403 Forbidden";
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileType(s->file) != FILE_TYPE_DISK ||
+        !GetFileInformationByHandle(s->file, &info) ||
+        info.nNumberOfLinks != 1 ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN |
+                                  FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        final_dos_path(s->file, s->script, sizeof(s->script)) ||
+        _stricmp(candidate, s->script)) return "403 Forbidden";
+    return NULL;
+}
+
+/* CGI environment is independent of the worker environment. No inherited
+   passwords, tokens, HTTP_PROXY, Authorization or client-controlled PATH. */
+typedef struct {
+    char *items[MAX_ENV_VARS];
+    size_t count;
+    size_t bytes;
+} cgi_env;
+
+static void free_env(cgi_env *e) {
+    for (size_t i = 0; i < e->count; ++i) free(e->items[i]);
+}
+
+static int add_env(cgi_env *e, const char *name, const char *value) {
+    size_t n = strlen(name), v = strlen(value);
+    if (e->count >= MAX_ENV_VARS || n + v + 2 > CGI_ENV_LIMIT - e->bytes ||
+        strchr(name, '=')) return -1;
+    for (size_t i = 0; i < e->count; ++i)
+        if (!_strnicmp(e->items[i], name, n) && e->items[i][n] == '=')
+            return -1; /* Ambiguous mapped request header. */
+    for (size_t i = 0; i < v; ++i)
+        if (((unsigned char)value[i] < 32 && value[i] != '\t') ||
+            (unsigned char)value[i] == 127) return -1;
+    char *item = malloc(n + v + 2);
+    if (!item) return -1;
+    memcpy(item, name, n);
+    item[n] = '=';
+    memcpy(item+n+1, value, v+1);
+    e->items[e->count++] = item;
+    e->bytes += n + v + 2;
+    return 0;
+}
+
+static int env_compare(const void *a, const void *b) {
+    const char *left = *(const char *const *)a;
+    const char *right = *(const char *const *)b;
+    /* Compare variable names only; '=' is not part of the name. ASCII names
+       are sorted case-insensitively as required by CreateProcess. */
+    while (*left && *right && *left != '=' && *right != '=') {
+        int l = toupper((unsigned char)*left++);
+        int r = toupper((unsigned char)*right++);
+        if (l != r) return l-r;
+    }
+    return (*left == '=') ? (*right == '=' ? 0 : -1) : 1;
+}
+
+static int skip_http_header(const char *name, size_t n) {
+    static const char *const blocked[] = {
+        "Content-Length", "Content-Type", "Authorization", "Proxy-Authorization",
+        "Proxy", "Connection", "Proxy-Connection", "Transfer-Encoding", "TE",
+        "Trailer", "Upgrade", "Keep-Alive", "Expect", NULL
+    };
+    for (int i = 0; blocked[i]; ++i)
+        if (strlen(blocked[i]) == n && !_strnicmp(blocked[i], name, n)) return 1;
+    return 0;
+}
+
+static int connection_nominates(const http_request *req, const char *name, size_t n) {
+    for (int i = 0; i < req->headers_len; ++i) {
+        const char *p = req->headers[i];
+        if (_strnicmp(p, "Connection=", 11)) continue;
+        p += 11;
+        while (*p) {
+            while (*p == ' ' || *p == '\t' || *p == ',') ++p;
+            const char *start = p;
+            while (*p && *p != ',') ++p;
+            const char *end = p;
+            while (end > start && (end[-1] == ' ' || end[-1] == '\t')) --end;
+            if ((size_t)(end-start) == n && !_strnicmp(start, name, n)) return 1;
+        }
+    }
+    return 0;
+}
+
+static char *build_env(const http_request *req, const server_conf *conf,
+                       const cgi_script *s) {
+    cgi_env e = {{0}, 0, 1}; /* extra terminating NUL */
+    char *block = NULL;
+    char windows[MAX_PATH], temp[MAX_PATH], docroot[MAX_PATH], path[2*MAX_PATH];
+    char content_len[24], port[24], uri[CGI_PATH_CAP], script_name[MAX_PATH+16];
+    UINT win_len = GetWindowsDirectoryA(windows, sizeof(windows));
+    DWORD temp_len = GetTempPathA(sizeof(temp), temp);
+    DWORD doc_len = GetFullPathNameA(conf->www_root, sizeof(docroot), docroot, NULL);
+    if (!win_len || win_len >= sizeof(windows) ||
+        !temp_len || temp_len >= sizeof(temp) ||
+        !doc_len || doc_len >= sizeof(docroot)) goto done;
+    int n = snprintf(path, sizeof(path), "%s\\System32;%s", windows, windows);
+    if (n < 0 || (size_t)n >= sizeof(path)) goto done;
+
+    snprintf(content_len, sizeof(content_len), "%d", req->post_data_len);
+    snprintf(port, sizeof(port), "%u", req->cSSL ? conf->tls_port : conf->port);
+    n = snprintf(script_name, sizeof(script_name), "%s%s", CGI_ROUTE, req->file);
+    if (n < 0 || (size_t)n >= sizeof(script_name)) goto done;
+    n = snprintf(uri, sizeof(uri), "%s%s%s", script_name,
+                 req->query_string[0] ? "?" : "", req->query_string);
+    if (n < 0 || (size_t)n >= sizeof(uri)) goto done;
+
+    const char *type = NULL;
+    for (int i = 0; i < req->headers_len; ++i) {
+        if (!_strnicmp(req->headers[i], "Content-Type=", 13)) {
+            if (type) goto done;
+            type = req->headers[i]+13;
+        }
+    }
+    const char *home = getenv("CORNELIA_HOME");
+    const char *pairs[][2] = {
+        {"SystemRoot", windows}, {"WINDIR", windows}, {"PATH", path},
+        {"TEMP", temp}, {"TMP", temp}, {"CORNELIA_HOME", home ? home : ""},
+        {"GATEWAY_INTERFACE", "CGI/1.1"},
+        {"SERVER_SOFTWARE", "CorneliaWS/2.0"},
+        {"SERVER_NAME", "localhost"}, {"SERVER_ADDR", "127.0.0.1"},
+        {"SERVER_PORT", port}, {"SERVER_PROTOCOL", req->httpv},
+        {"REQUEST_SCHEME", req->cSSL ? "https" : "http"},
+        {"HTTPS", req->cSSL ? "on" : "off"},
+        {"REQUEST_METHOD", req->method}, {"REQUEST_URI", uri},
+        {"QUERY_STRING", req->query_string}, {"SCRIPT_NAME", script_name},
+        {"SCRIPT_FILENAME", s->script}, {"DOCUMENT_ROOT", docroot},
+        {"REMOTE_ADDR", req->clientIP}, {"CONTENT_LENGTH", content_len},
+        {"CONTENT_TYPE", type ? type : ""}, {"REDIRECT_STATUS", "200"},
+        {NULL, NULL}
+    };
+    for (size_t i = 0; pairs[i][0]; ++i)
+        if (add_env(&e, pairs[i][0], pairs[i][1])) goto done;
+
+    for (int i = 0; i < req->headers_len; ++i) {
+        const char *header = req->headers[i];
+        const char *value = strchr(header, '=');
+        if (!value) goto done;
+        size_t len = (size_t)(value-header);
+        if (skip_http_header(header, len) || connection_nominates(req, header, len))
+            continue;
+        char key[1024] = "HTTP_";
+        if (!len || len + 6 > sizeof(key)) goto done;
+        /* Ignore unusual header names rather than permit key injection or
+           ambiguous punctuation. '_' is not accepted from the wire. */
+        int allowed = 1;
+        for (size_t j = 0; j < len; ++j) {
+            unsigned char c = (unsigned char)header[j];
+            if (c == '-') key[5+j] = '_';
+            else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                     (c >= '0' && c <= '9'))
+                key[5+j] = (char)toupper(c);
+            else { allowed = 0; break; }
+        }
+        if (!allowed) continue;
+        key[5+len] = '\0';
+        if (add_env(&e, key, value+1)) goto done;
+    }
+
+    qsort(e.items, e.count, sizeof(e.items[0]), env_compare);
+    block = malloc(e.bytes);
+    if (block) {
+        char *p = block;
+        for (size_t i = 0; i < e.count; ++i) {
+            size_t len = strlen(e.items[i])+1;
+            memcpy(p, e.items[i], len);
+            p += len;
+        }
+        *p = '\0';
+    }
+done:
+    free_env(&e);
+    return block;
+}
+
+typedef struct {
+    HANDLE pipe;
+    const unsigned char *data;
+    size_t length;
+    volatile LONG stop;
+} cgi_input;
+
+static DWORD WINAPI feed_stdin(void *arg) {
+    cgi_input *input = arg;
+    size_t offset = 0;
+    while (offset < input->length &&
+           !InterlockedCompareExchange(&input->stop, 0, 0)) {
+        DWORD n = 0;
+        DWORD amount = (DWORD)(input->length-offset);
+        if (amount > 16384) amount = 16384;
+        if (!WriteFile(input->pipe, input->data+offset, amount, &n, NULL) || !n)
+            break; /* A CGI program may choose not to read the entire body. */
+        offset += n;
+    }
+    CloseHandle(input->pipe); /* EOF, even for an empty request. */
+    return 0;
+}
+
+static HANDLE cgi_stderr(SECURITY_ATTRIBUTES *sa) {
+    HANDLE h = CreateFileA("log\\cgi-error.log", FILE_APPEND_DATA,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        h = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        sa, OPEN_EXISTING, 0, NULL);
+    return h;
+}
+
+typedef struct {
+    unsigned char *data;
+    size_t length;
+    size_t capacity;
+} capture;
+
+static int append_capture(capture *out, const unsigned char *data, size_t length) {
+    if (length > CGI_OUTPUT_LIMIT-out->length) return -1;
+    size_t needed = out->length + length;
+    if (needed > out->capacity) {
+        size_t cap = out->capacity ? out->capacity : 16384;
+        while (cap < needed) cap *= 2;
+        if (cap > CGI_OUTPUT_LIMIT) cap = CGI_OUTPUT_LIMIT;
+        unsigned char *p = realloc(out->data, cap);
+        if (!p) return -1;
+        out->data = p;
+        out->capacity = cap;
+    }
+    memcpy(out->data+out->length, data, length);
+    out->length = needed;
+    return 0;
+}
+
+/* Read without a pipe deadlock. stdin is fed by a separate bounded writer;
+   stdout is drained while the child is alive. No HTTP bytes are sent until
+   the complete bounded CGI response has been validated. */
+static const char *capture_child(HANDLE process, HANDLE stdout_read, capture *out) {
+    ULONGLONG start = GetTickCount64();
+    int eof = 0;
+    unsigned char buffer[16384];
+    for (;;) {
+        if (GetTickCount64()-start >= CGI_TIMEOUT_MS) return "504 Gateway Timeout";
+        DWORD state = WaitForSingleObject(process, 0);
+        if (state == WAIT_FAILED) return "502 Bad Gateway";
+        int exited = state == WAIT_OBJECT_0;
+        DWORD available = 0;
+        if (!eof && !PeekNamedPipe(stdout_read, NULL, 0, NULL, &available, NULL)) {
+            if (GetLastError() != ERROR_BROKEN_PIPE) return "502 Bad Gateway";
+            eof = 1;
+        }
+        if (available) {
+            DWORD amount = available > sizeof(buffer) ? (DWORD)sizeof(buffer) : available;
+            DWORD n = 0;
+            if (!ReadFile(stdout_read, buffer, amount, &n, NULL) || !n)
+                return "502 Bad Gateway";
+            if (append_capture(out, buffer, n)) return "502 Bad Gateway";
+        } else if (exited) {
+            DWORD code;
+            if (!GetExitCodeProcess(process, &code) || code != 0)
+                return "502 Bad Gateway";
+            return NULL;
+        } else {
+            Sleep(5);
+        }
+    }
+}
+
+/* No shell, no application/PATH search, no command-line args from HTTP.
+   Only the script and the configured .exe interpreter form the command line.
+   Only the three explicitly selected stdio handles are inherited. */
+static const char *run_cgi(const http_request *request, const cgi_exec *entry,
+                           const cgi_script *s, char *env, capture *out) {
+    const char *error = "502 Bad Gateway";
+    char exe[MAX_PATH], cmd[2*MAX_PATH+8];
+    if (!strcmp(entry->exec, "[native]")) {
+        strcpy(exe, s->script);
+    } else {
+        DWORD n = GetFullPathNameA(entry->exec, sizeof(exe), exe, NULL);
+        if (!n || n >= sizeof(exe) || !absolute_exe(exe)) return error;
+    }
+    int n = !strcmp(entry->exec, "[native]")
+        ? snprintf(cmd, sizeof(cmd), "\"%s\"", exe)
+        : snprintf(cmd, sizeof(cmd), "\"%s\" \"%s\"", exe, s->script);
+    if (n < 0 || (size_t)n >= sizeof(cmd)) return error;
+
+    SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
+    HANDLE stdin_read = NULL, stdin_write = NULL;
+    HANDLE stdout_read = NULL, stdout_write = NULL;
+    HANDLE stderr_file = INVALID_HANDLE_VALUE, job = NULL, writer = NULL;
+    PROCESS_INFORMATION process = {0};
+    STARTUPINFOEXA si = {0};
+    SIZE_T size = 0;
+    int attr_initialized = 0, assigned = 0, started = 0;
+    const char *stage = "create pipes";
+    cgi_input input = {0};
+
+    si.StartupInfo.cb = sizeof(si);
+    if (!CreatePipe(&stdin_read, &stdin_write, &sa, 0) ||
+        !SetHandleInformation(stdin_write, HANDLE_FLAG_INHERIT, 0) ||
+        !CreatePipe(&stdout_read, &stdout_write, &sa, 0) ||
+        !SetHandleInformation(stdout_read, HANDLE_FLAG_INHERIT, 0)) goto done;
+    stage = "open CGI stderr";
+    stderr_file = cgi_stderr(&sa);
+    if (stderr_file == INVALID_HANDLE_VALUE) goto done;
+
+    HANDLE inherited[] = {stdin_read, stdout_write, stderr_file};
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = stdin_read;
+    si.StartupInfo.hStdOutput = stdout_write;
+    si.StartupInfo.hStdError = stderr_file;
+    stage = "build inherited handle list";
+    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    si.lpAttributeList = malloc(size);
+    if (!si.lpAttributeList ||
+        !InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size))
+        goto done;
+    attr_initialized = 1;
+    if (!UpdateProcThreadAttribute(si.lpAttributeList, 0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited),
+            NULL, NULL)) goto done;
+
+    stage = "create CGI job";
+    job = CreateJobObjectA(NULL, NULL);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    limits.BasicLimitInformation.ActiveProcessLimit = 8;
+    if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                                          &limits, sizeof(limits))) goto done;
+
+    stage = "CreateProcess";
+    if (!CreateProcessA(exe, cmd, NULL, NULL, TRUE,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW,
+            env, s->root, &si.StartupInfo, &process)) {
+        goto done;
+    }
+    stage = "AssignProcessToJobObject";
+    if (!AssignProcessToJobObject(job, process.hProcess)) goto done;
+    assigned = 1;
+    CloseHandle(stdin_read); stdin_read = NULL;
+    CloseHandle(stdout_write); stdout_write = NULL;
+    CloseHandle(stderr_file); stderr_file = INVALID_HANDLE_VALUE;
+
+    if (request->post_data_len) {
+        input.pipe = stdin_write;
+        input.data = request->post_data;
+        input.length = (size_t)request->post_data_len;
+        stage = "start CGI stdin writer";
+        writer = CreateThread(NULL, 0, feed_stdin, &input, 0, NULL);
+        if (!writer) goto done;
+        stdin_write = NULL; /* writer owns it now. */
+    } else {
+        CloseHandle(stdin_write);
+        stdin_write = NULL;
+    }
+
+    stage = "ResumeThread";
+    if (ResumeThread(process.hThread) == (DWORD)-1) goto done;
+    started = 1;
+    error = capture_child(process.hProcess, stdout_read, out);
+done:
+    if (!started) {
+        DWORD code = GetLastError();
+        logc(1, "Windows CGI %s failed: %lu (%s)\n", stage, (unsigned long)code, exe);
+    }
+    /* Always kill descendants, even on a successful direct CGI exit. This
+       closes inherited pipe ends before joining the request-body writer. */
+    if (job && assigned) TerminateJobObject(job, 1);
+    if (process.hProcess && !assigned) TerminateProcess(process.hProcess, 1);
+    if (job) CloseHandle(job);
+    if (stdin_read) CloseHandle(stdin_read);
+    if (stdin_write) CloseHandle(stdin_write);
+    if (stdout_read) CloseHandle(stdout_read);
+    if (stdout_write) CloseHandle(stdout_write);
+    if (stderr_file != INVALID_HANDLE_VALUE) CloseHandle(stderr_file);
+    if (writer) {
+        InterlockedExchange(&input.stop, 1);
+        CancelSynchronousIo(writer);
+        if (WaitForSingleObject(writer, 2000) != WAIT_OBJECT_0) {
+            /* The writer borrows this worker's stack and request buffer.
+               Do not return with a live writer; this isolated worker can exit. */
+            ExitProcess(1);
+        }
+        CloseHandle(writer);
+    }
+    if (process.hThread) CloseHandle(process.hThread);
+    if (process.hProcess) {
+        WaitForSingleObject(process.hProcess, 2000);
+        CloseHandle(process.hProcess);
+    }
+    if (attr_initialized) DeleteProcThreadAttributeList(si.lpAttributeList);
+    free(si.lpAttributeList);
+    return error;
+}
+
+static int text(http_request *request, const char *value) {
+    int length = (int)strlen(value);
+    return socket_write(request, value, length) == length ? 0 : -1;
+}
+
+static int field(http_request *request, const char *name, const char *value) {
+    return text(request, name) || text(request, ": ") ||
+           text(request, value) || text(request, "\r\n") ? -1 : 0;
+}
+
+static void send_cgi(http_request *req, const corny_cgi_output *out) {
+    int head = !strcmp(req->method, "HEAD");
+    int no_entity = out->code == 204 || out->code == 205 || out->code == 304;
+    char line[256], date[80], length[24];
+    get_formated_date(date, sizeof(date));
+    int n = snprintf(line, sizeof(line), "%s %s%s\r\n", req->httpv,
+                     out->status, out->status[3] ? "" : " ");
+    if (n <= 0 || (size_t)n >= sizeof(line) || text(req, line) ||
+        field(req, "Server", "CorneliaWS/2.0") ||
+        field(req, "Date", date) ||
+        field(req, "Connection", req->connection) ||
+        field(req, "X-Content-Type-Options", "nosniff"))
+        goto failed;
+    for (size_t i = 0; i < out->count; ++i) {
+        const corny_cgi_field *f = &out->fields[i];
+        if (!f->skip && field(req, f->name, f->value)) goto failed;
+    }
+    if (!out->has_type && !no_entity && field(req, "Content-Type", "text/plain"))
+        goto failed;
+    /* Accurate HTTP framing, including HEAD, binary output and keep-alive. */
+    if (out->code != 204 && out->code != 304) {
+        snprintf(length, sizeof(length), "%zu", out->code == 205 ? 0 : out->body_len);
+        if (field(req, "Content-Length", length)) goto failed;
+    }
+    if (text(req, "\r\n")) goto failed;
+    if (!head && !no_entity && out->body_len &&
+        socket_write(req, (const char *)out->body, (int)out->body_len) != (int)out->body_len)
+        goto failed;
+    return;
+failed:
+    strcpy(req->connection, "close"); /* Never emit a second HTTP status. */
+}
+
+void corny_win_cgi_response(http_request *request, const server_conf *conf) {
+    int options = !strcmp(request->method, "OPTIONS");
+    if (!options && strcmp(request->method, "GET") && strcmp(request->method, "HEAD") &&
+        strcmp(request->method, "POST")) {
+        corny_win_status_response(request, "405 Method Not Allowed", 1); return;
+    }
+    const cgi_exec *entry = mapping(conf, request->file);
+    if (!entry || !corny_win_cgi_route(request, conf)) {
+        corny_win_status_response(request, "403 Forbidden", 1); return;
+    }
+
+    cgi_script script;
+    const char *error = resolve_script(request, conf, &script);
+    if (error) {
+        close_script(&script);
+        corny_win_status_response(request, error, 1); return;
+    }
+    if (options) {
+        close_script(&script);
+        corny_win_send_headers(request, "204 No Content", "text/plain", 0, 1);
+        return;
+    }
+
+    char *env = build_env(request, conf, &script);
+    if (!env) {
+        close_script(&script);
+        corny_win_status_response(request, "400 Bad Request", 1); return;
+    }
+    capture output = {0};
+    error = run_cgi(request, entry, &script, env, &output);
+    free(env);
+    close_script(&script);
+    corny_cgi_output parsed;
+    if (!error && (!output.length || corny_cgi_parse(output.data, output.length, &parsed)))
+        error = "502 Bad Gateway";
+    if (error) {
+        logc(1, "Windows CGI %s: %s\n", request->file, error);
+        corny_win_status_response(request, error, 1);
+    } else {
+        send_cgi(request, &parsed);
+    }
+    free(output.data);
+}

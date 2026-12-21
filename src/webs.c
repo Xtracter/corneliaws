@@ -35,7 +35,11 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "../include/base64.h"
 #include <strings.h>
 #include <limits.h>
+#ifndef _WIN32
 #include <zlib.h>
+#else
+#include "../include/platform_win.h"
+#endif
 #ifndef NO_SSL
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -97,9 +101,10 @@ void confc(int init);
 #define CHUNK_SIZE 4096
 #define ACCESS_LOG "log/access.log"
 #define ERROR_LOG  "log/error.log"
-#define ERROR	    1
+#define LOG_ERROR   1
 #define ACCESS	    0
 
+#ifndef _WIN32
 static volatile sig_atomic_t server_running = 1;
 
 static void shutdown_hook(int sig) {
@@ -254,7 +259,7 @@ void init_server(void) {
                      "Client socket failed. errno %d\n",
                      errno);
 
-            logc(ERROR, log_tmp);
+            logc(LOG_ERROR, "%s", log_tmp);
             continue;
         }
 
@@ -360,7 +365,7 @@ int check_shutdown(int mode){
 	    ret=0;
 	 }
 	 fclose(fd);
-       }else logc(ERROR,"Bad check_shutdown() file open\n");
+       }else logc(LOG_ERROR,"Bad check_shutdown() file open\n");
 
  return ret;
 }
@@ -385,29 +390,28 @@ void confc(int init){
 
 }
 
+#endif
+
 void logc(int type, const char* string, ...){
-
-	FILE* fd;
-	char file[256];
-	va_list args;
-
-	if(type){
-	  sprintf(file,"%s/%s",getenv("CORNELIA_HOME"),ERROR_LOG);
-	}else{
-	  sprintf(file,"%s/%s",getenv("CORNELIA_HOME"),ACCESS_LOG);
-	}
-	if((fd=fopen(file,"a"))!=NULL){
-	  for (va_start(args, string); *string != '\0'; ++string){
- 	    fwrite(string,1,strlen(string),fd);
-	  }
-	  fwrite("\n",1,0,fd);
-	  fclose(fd);
-	}else{
-	  printf("Err: Can't write to logfile: %s\n", file);
-	}
+    char file[4096];
+    const char *home = getenv("CORNELIA_HOME");
+    if (!home) return;
+    int n = snprintf(file, sizeof(file), "%s/%s", home,
+                     type ? ERROR_LOG : ACCESS_LOG);
+    if (n < 0 || (size_t)n >= sizeof(file)) return;
+    FILE *fd = fopen(file, "a");
+    if (fd) {
+        va_list args;
+        va_start(args, string);
+        vfprintf(fd, string, args);
+        va_end(args);
+        fclose(fd);
+    } else {
+        fprintf(stderr, "Can't write logfile: %s\n", file);
+    }
 }
 
-
+#ifndef _WIN32
 int ip_to_domain(const char* ip, char* host) {
 
     struct sockaddr_storage sa;
@@ -568,7 +572,7 @@ int handle_proxy(int sockfd, http_request* request){
 	if(SSL) {
 	  #ifndef NO_SSL
 	  if(open_tls_socket(thost,tport,&tlsc)==-1){
-	   logc(ERROR, "tls con failed: %s %s\n", buffer, tport);
+	   logc(LOG_ERROR, "tls con failed: %s %s\n", buffer, tport);
 	   free_client_socket(tlsc.ctx,tlsc.ssl);
 	   if(c_debug) printf("[exit_handle_proxy 3]\n");
 	   return -1;
@@ -633,6 +637,8 @@ int handle_proxy(int sockfd, http_request* request){
 }
 
 
+#endif
+
 int get_file_size(const http_request* request){
 
         FILE *fd;
@@ -686,7 +692,11 @@ int readline(const http_request* request, char* buffer, int len){
 int socket_read(const http_request* request, char* buffer, int len){
     if (request->cSSL == NULL) {
         int r;
+#ifdef _WIN32
+        do { r = corny_win_recv(request->sockfd, buffer, len); } while (r < 0 && errno == EINTR);
+#else
         do { r = read(request->sockfd, buffer, len); } while (r < 0 && errno == EINTR);
+#endif
         return r;
     }
 #ifndef NO_SSL
@@ -713,7 +723,11 @@ int socket_write(const http_request* request, const char* buffer, int len){
     while (sent < len) {
         int r;
         if (request->cSSL == NULL) {
+#ifdef _WIN32
+            r = corny_win_send(request->sockfd, buffer + sent, len - sent);
+#else
             r = write(request->sockfd, buffer + sent, len - sent);
+#endif
             if (r < 0 && errno == EINTR) continue;
         } else {
 #ifndef NO_SSL
@@ -778,6 +792,7 @@ void send_internal_error2(http_request* request){
     send_error_page(&response, D_500_INTERNAL_SERVER_ERROR, internal_server_error);
 }
 
+#ifndef _WIN32
 void list_dir (const char* dir, char* buffer) {
 
    DIR *dp;
@@ -865,6 +880,8 @@ void send_list_dir(http_request* request){
 
 }
 
+
+#endif
 
 int find_default_page(http_request* request){
 
@@ -1012,6 +1029,7 @@ static int cgi_text(http_request *request, const char *text) {
     return socket_write_all(request, text, strlen(text));
 }
 
+#ifndef _WIN32
 static int cgi_header(http_request *request, const char *name, const char *value) {
     return cgi_text(request, name) || cgi_text(request, ": ") ||
            cgi_text(request, value) || cgi_text(request, "\r\n") ? -1 : 0;
@@ -1063,11 +1081,14 @@ static int stream_cgi_body(int fd, http_request *request, z_stream *zs,
     return chunked && !suppress_body ? cgi_text(request, "0\r\n\r\n") : 0;
 }
 
+#endif
+
 static int cgi_token_char(unsigned char c) {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
            (c >= '0' && c <= '9') || (c && strchr("!#$%&'*+-.^_`|~", c));
 }
 
+#ifndef _WIN32
 /* Read a CGI header line without consuming any bytes of the body.
  * Accept LF or CRLF; reject oversized lines and embedded control characters.
  */
@@ -1098,6 +1119,8 @@ static int cgi_read_line(int fd, char *line, size_t capacity) {
     return -1;
 }
 
+#endif
+
 static int cgi_named_token(const char *list, const char *name) {
     size_t len = strlen(name);
     while (*list) {
@@ -1112,6 +1135,7 @@ static int cgi_named_token(const char *list, const char *name) {
     return 0;
 }
 
+#ifndef _WIN32
 static int cgi_hop_header(const char *name) {
     static const char *const blocked[] = {
         "Content-Length", "Connection", "Keep-Alive", "Proxy-Connection",
@@ -1251,9 +1275,15 @@ done:
     return ret;
 }
 
+#endif
+
 static void cgi_error(http_request *request, const char *status) {
     char header[256];
+#ifdef _WIN32
+    const char *body = "HTTP request rejected.\n";
+#else
     const char *body = "CGI request failed.\n";
+#endif
     strcpy(request->connection, "close");
     int n = snprintf(header, sizeof(header),
         "%s %s\r\nConnection: close\r\nContent-Type: text/plain\r\n"
@@ -1267,6 +1297,7 @@ static void cgi_error(http_request *request, const char *status) {
         cgi_text(request, body);
 }
 
+#ifndef _WIN32
 int exec_cgi(http_response *response, const char *exe_ptr) {
     http_request *request = response->request;
     char file_path[MAX_FILE_PATH];
@@ -1334,6 +1365,8 @@ int exec_cgi(http_response *response, const char *exe_ptr) {
     }
     return 0;
 }
+
+#endif
 
 int write_plain_file(const http_response* response, int len, char* path, char* fil){
     char file[MAX_FILE_PATH];
@@ -1407,6 +1440,7 @@ int get_user_pass_from_file(const char* file, const char* base64){
  return ret;
 }
 
+#ifndef _WIN32
 /* Return the verified username only after successful authentication. */
 static int handle_auth_user(http_request* request, char* remote_user,
                             size_t remote_user_size) {
@@ -1675,6 +1709,8 @@ void exec_response(http_request *request){
 
 }
 
+#endif
+
 int handle_user_enpoints(http_request* request){
 
 	int res=0;
@@ -1760,21 +1796,31 @@ int handle_virtual_files(http_request* request){
 int parse_http(char* buffer, http_request* request){
 
         char* ptr;
+	#ifndef _WIN32
 	int res = 0;
+#endif
 
 	if(c_debug) printf("[parse_http]\n");
 
 	ptr=strtok(&buffer[0]," ");
-	if(ptr==NULL) return -1;
+	if(ptr==NULL || strlen(ptr) >= sizeof(request->method)) return -1;
 	strcpy(&request->method[0],ptr);
 
 	ptr=strtok(NULL," ");
 	if(ptr==NULL) return -1;
+#ifdef _WIN32
+    if (corny_win_parse_target(ptr, request) != 0) return -1;
+#else
 	split(ptr, &request->path[0], &request->file[0], &request->query_string[0], MAX_QUERYSTRING);
+#endif
 
 	ptr=strtok(NULL," ");
-	if(ptr==NULL) return -1;
+	if(ptr==NULL || strlen(ptr) >= sizeof(request->httpv)) return -1;
 	strcpy(&request->httpv[0],ptr);
+#ifdef _WIN32
+    if (strtok(NULL, " ") != NULL) return -1;
+    return 0;
+#else
 
 	if(strcmp(&request->path[0], CGI_BIN)==0){
 	  strcpy(&request->path[0], &serv_conf.cgi_bin[0]);
@@ -1789,6 +1835,7 @@ int parse_http(char* buffer, http_request* request){
 	if(c_debug) printf("[exit parse_http]\n");
 
  return res;
+#endif
 }
 
 void dump_request(http_request* r){
@@ -1833,6 +1880,7 @@ void parse_headers(char* buffer, http_request* request){
     request->headers[request->headers_len] = NULL;
 }
 
+#ifndef _WIN32
 void parse_env(http_response* res){
 
 	int n = 0;
@@ -1934,6 +1982,8 @@ void parse_env(http_response* res){
     res->envp[n] = NULL;
 }
 
+#endif
+
 int read_post_data(http_request *request, unsigned int len){
     if (len > serv_conf.max_post_data || len > INT_MAX) return -1;
     request->post_data_len = 0;
@@ -1979,19 +2029,23 @@ virtual_host* get_virtual_host(char* host){
 
 
 
-static int exec_request_limited(int sockfd, char* clientIP, void* cSSL, int last);
+static int exec_request_limited(corny_socket sockfd, char* clientIP, void* cSSL, int last);
 
-void handle_request(int sockfd, char* clientIP, void* cSSL){
+void handle_request(corny_socket sockfd, char* clientIP, void* cSSL){
     int max = serv_conf.max_keep_alive_requests;
     if (max < 1) max = 1;
 
     /* Timeouts are configured in microseconds, on both HTTP and TLS sockets. */
     long timeout = serv_conf.keep_alive_timeout;
     if (timeout <= 0) timeout = 500000;
+#ifdef _WIN32
+    if (corny_win_timeout(sockfd, timeout) < 0) return;
+#else
     struct timeval tv = { .tv_sec = timeout / 1000000,
                           .tv_usec = timeout % 1000000 };
     if (setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0)
         return;
+#endif
 
     if (c_debug) printf("[handle_request]\n");
     for (int i = 0; i < max; i++) {
@@ -2001,17 +2055,19 @@ void handle_request(int sockfd, char* clientIP, void* cSSL){
     if (c_debug) printf("[exit handle_request]\n");
 }
 
-int exec_request(int sockfd, char* clientIP, void* cSSL){
+int exec_request(corny_socket sockfd, char* clientIP, void* cSSL){
     return exec_request_limited(sockfd, clientIP, cSSL, 0);
 }
 
-static int exec_request_limited(int sockfd, char* clientIP, void* cSSL, int last){
+static int exec_request_limited(corny_socket sockfd, char* clientIP, void* cSSL, int last){
 
 
 	int r=0;
 	char buffer[2048];
 	char tmp[4096];
+	#ifndef _WIN32
 	char* host;
+#endif
 	int ret = CONN_CLOSE;
 
 	http_request request;
@@ -2020,6 +2076,9 @@ static int exec_request_limited(int sockfd, char* clientIP, void* cSSL, int last
 	request.sockfd = sockfd;
 	request.cSSL = cSSL;
     strcpy(request.connection, "close");
+#ifdef _WIN32
+    snprintf(request.clientIP, sizeof(request.clientIP), "%s", clientIP);
+#endif
 
 	memset(buffer,0,2048);
 
@@ -2031,12 +2090,18 @@ static int exec_request_limited(int sockfd, char* clientIP, void* cSSL, int last
 	if(c_debug) printf("[readline]\n");
 
 	sprintf(log_tmp,"%s|%s|%d|%s\n", buffer, clientIP, serv_conf.port, clip(get_date_time(tmp)));
-	logc(ACCESS, log_tmp);
+	logc(ACCESS, "%s", log_tmp);
 
 	strcpy(&request.virtual_path[0],&serv_conf.www_root[0]);
 	memset(tmp,0,4048);
 
 	int parse_h = parse_http(buffer,&request);
+#ifdef _WIN32
+    if (parse_h < 0) {
+        cgi_error(&request, "400 Bad Request");
+        return CONN_CLOSE;
+    }
+#endif
 
 	// Handle directoery request without trailing '/'.
 	if(c_debug) printf("[handle dir request]\n");
@@ -2069,6 +2134,7 @@ static int exec_request_limited(int sockfd, char* clientIP, void* cSSL, int last
 	if(c_debug) printf("[exit read_headers]\n");
 
 
+#ifndef _WIN32
     /* Endpoints and proxy responses remain close-only. */
     if (handle_user_enpoints(&request) == 1) {
         free_request(&request);
@@ -2118,6 +2184,8 @@ static int exec_request_limited(int sockfd, char* clientIP, void* cSSL, int last
     }
     if(c_debug) printf("[exit default page]\n");
 
+#endif
+
     /* HTTP/1.1 is persistent by default; HTTP/1.0 requires keep-alive.
      * Honor close across every Connection header, and the request limit. */
     int keep = !strcmp(request.httpv, "HTTP/1.1");
@@ -2147,14 +2215,60 @@ static int exec_request_limited(int sockfd, char* clientIP, void* cSSL, int last
         errno = 0;
         body_len = strtoul(length, &end, 10);
         invalid_body = *length < '0' || *length > '9' || *end ||
-                       errno == ERANGE || body_len > INT_MAX ||
-                       body_len > serv_conf.max_post_data;
+                       errno == ERANGE || body_len > INT_MAX;
+#ifndef _WIN32
+        invalid_body = invalid_body || body_len > serv_conf.max_post_data;
+#endif
     }
     if (invalid_body) {
         cgi_error(&request, "400 Bad Request");
         free_request(&request);
         return CONN_CLOSE;
     }
+#ifdef _WIN32
+    /* The only route accepting a body is an explicitly mapped CGI POST.
+       Never reuse a connection if we reject a body before consuming it. */
+    int win_cgi = corny_win_cgi_route(&request, &serv_conf);
+    int post = !strcmp(request.method, HTTP_POST);
+    if ((!win_cgi || !post) && body_len) {
+        int read_method = !strcmp(request.method, HTTP_GET) ||
+                          !strcmp(request.method, HTTP_HEAD) ||
+                          !strcmp(request.method, HTTP_OPTIONS);
+        corny_win_status_response(&request, read_method ? "400 Bad Request" :
+                                 "405 Method Not Allowed", win_cgi);
+        free_request(&request);
+        return CONN_CLOSE;
+    }
+    if (win_cgi && post && (body_len > CORNY_WIN_CGI_MAX_INPUT ||
+                            body_len > serv_conf.max_post_data)) {
+        corny_win_status_response(&request, "413 Payload Too Large", 1);
+        free_request(&request);
+        return CONN_CLOSE;
+    }
+    /* Reject ambiguous/unsupported expectations. A valid 100-continue is
+       acknowledged only for a configured CGI POST with a bounded body. */
+    const char *expect = NULL;
+    int expect_count = 0;
+    for (int i = 0; i < request.headers_len; ++i) {
+        if (!strncasecmp(request.headers[i], "Expect=", 7)) {
+            expect = request.headers[i] + 7;
+            ++expect_count;
+        }
+    }
+    if (expect_count) {
+        if (expect_count != 1 || strcasecmp(expect, "100-continue") ||
+            !win_cgi || !post || !body_len || strcmp(request.httpv, "HTTP/1.1")) {
+            corny_win_status_response(&request, "417 Expectation Failed", win_cgi);
+            free_request(&request);
+            return CONN_CLOSE;
+        }
+        const char interim[] = "HTTP/1.1 100 Continue\r\n\r\n";
+        if (socket_write(&request, interim, sizeof(interim)-1) != sizeof(interim)-1) {
+            free_request(&request);
+            return CONN_CLOSE;
+        }
+    }
+#endif
     if (body_len && read_post_data(&request, (unsigned int)body_len) < 0) {
         free_request(&request);
         return CONN_CLOSE;
@@ -2165,7 +2279,12 @@ static int exec_request_limited(int sockfd, char* clientIP, void* cSSL, int last
 
 	if(c_debug) printf("exit [content-length]\n");
 
+#ifdef _WIN32
+    if (win_cgi) corny_win_cgi_response(&request, &serv_conf);
+    else corny_win_static_response(&request, &serv_conf);
+#else
 	exec_response(&request);
+#endif
 	if(c_debug) printf("exit [exec_response]\n");
 
 	if(strcmp(&request.connection[0],"keep-alive")==0) ret = CONN_KEEP_ALIVE;
@@ -2359,6 +2478,7 @@ char* encode_url(unsigned char* url, char* url_enc){
  return url_enc;
 }
 
+#ifndef _WIN32
 int setenv(const char *name, const char *value, int overwrite);
 
 void check_conf(int use_ssl, int use_tls){
@@ -2567,3 +2687,9 @@ int main(int args, char* argv[]){
  return 0;
 }
 
+
+#else
+int main(int argc, char **argv) {
+    return corny_windows_main(argc, argv);
+}
+#endif
