@@ -217,7 +217,6 @@ void  send_options_reply(http_request* request);
 void  send_bad_request(http_response* response, char* code);
 void  send_forbidden(http_request* request);
 void  send_internal_error(http_response* response);
-void  list_dir (const char* dir, char* buffer);
 void  send_list_dir(http_request* request);
 int   find_default_page(http_request* request);
 char* get_content_type(char* file, char* ct);

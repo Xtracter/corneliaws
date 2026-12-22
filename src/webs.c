@@ -38,6 +38,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include <strings.h>
 #include <limits.h>
 #ifndef _WIN32
+#include <fcntl.h>
 #include <zlib.h>
 #else
 #include "../include/platform_win.h"
@@ -797,95 +798,164 @@ void send_internal_error2(http_request* request){
 }
 
 #ifndef _WIN32
-void list_dir (const char* dir, char* buffer) {
+/* Limit listing memory independently of the size of the directory. */
+#define MAX_DIRECTORY_HTML (1024U * 1024U)
 
-   DIR *dp;
-   struct dirent *ep;
-   char tmp[1024];
-   char fold[4096];
-   char reg[4096];
+typedef struct {
+    char *data;
+    size_t len;
+    size_t capacity;
+} directory_page;
 
-   memset(tmp, 0, 1024);
-   memset(fold,0, 2048);
-   memset(reg, 0, 2048);
-
-   dp = opendir (dir);
-   if (dp != NULL){
-
-      while ((ep = readdir (dp))){
-        if(strlen(ep->d_name)<2) continue;
-        if(strcmp(ep->d_name,"..")==0){
-          sprintf(tmp,"<a href=\"%s\"><img src=\"/res/back.gif\" /> </a><a href=\"%s\">%s</a><br/>\n", ep->d_name, ep->d_name, ep->d_name);
-	  strcat(buffer,tmp);
-	  continue;
-        }else if(ep->d_type==4){
-          sprintf(tmp,"<a href=\"%s/\"><img src=\"/res/folder.gif\" /> </a><a href=\"%s/\">%s</a><br/>\n", ep->d_name, ep->d_name, ep->d_name);
-	  strcat(fold,tmp);
-	  continue;
-        }else if(ep->d_type==8) {
-          sprintf(tmp,"<a href=\"%s\"><img src=\"/res/text.gif\" /> </a><a href=\"%s\">%s</a><br/>\n", ep->d_name,ep->d_name, ep->d_name);
-	  strcat(reg,tmp);
-        }
-      }
-
-      if(strlen(buffer)+strlen(fold)>sizeof(fold)){
-	 int size=strlen(buffer)+strlen(fold)+1;
-	 buffer=(char*)realloc(buffer, size);
-         strcat(buffer, fold);
-      }else{
-	strcat(buffer,fold);
-      }
-
-      if(strlen(buffer)+strlen(reg)>sizeof(reg)){
-	 int size=strlen(buffer)+strlen(reg)+1;
-	 buffer=(char*)realloc(buffer, size);
-         strcat(buffer, reg);
-      }else{
-	strcat(buffer,reg);
-      }
-
-      (void) closedir (dp);
+static int page_append(directory_page *page, const char *text, size_t count) {
+    if (count > MAX_DIRECTORY_HTML - page->len) return -1;
+    size_t needed = page->len + count + 1;
+    if (needed > page->capacity) {
+        size_t capacity = page->capacity ? page->capacity : 4096;
+        while (capacity < needed) capacity *= 2;
+        if (capacity > MAX_DIRECTORY_HTML + 1) capacity = MAX_DIRECTORY_HTML + 1;
+        char *next = realloc(page->data, capacity);
+        if (!next) return -1;
+        page->data = next;
+        page->capacity = capacity;
     }
-  else{
-    perror ("Couldn't open the directory for listing");
-  }
-
+    memcpy(page->data + page->len, text, count);
+    page->len += count;
+    page->data[page->len] = '\0';
+    return 0;
 }
 
-void send_list_dir(http_request* request){
-
-	int size = 2048+1024;
-	char buffer[size];
-	char dir[size+1024];
-	char tmp[size+2048];
-	char head[] = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\n";
-
-	memset(buffer,0,size);
-	memset(dir,0,size);
-	memset(tmp,0,size);
-
-	sprintf(dir,"%s/%s%s%s", serv_conf.workdir, request->virtual_path, request->path, request->file);
-	if(file_exists(dir)){
-	  list_dir(dir,buffer);
-	  sprintf(tmp,"<!DOCTYPE html>\n<html><head><title>%s</title></head><body><b><i>Cornelia Web Server by CrazedoutSoft (c)</i></b><br><h1>Index of %s</h1>\n",
-		&request->path[0], &request->path[0]);
-
-	  memset(dir,0,1024);
-	  sprintf(dir,"%sContent-Length: %d\r\n", &head[0], (int)strlen(buffer)+(int)strlen(tmp)+14);
-
-	  socket_write(request,dir,strlen(dir));
-          if (request->authenticated_realm) socket_write(request, "Cache-Control: private, no-store\r\n", sizeof("Cache-Control: private, no-store\r\n")-1);
-          socket_write(request,"\r\n",2);
-          if (!strcmp(request->method, HTTP_HEAD)) return;
-	  socket_write(request,tmp,strlen(tmp));
-          socket_write(request, buffer, strlen(buffer));
-	  socket_write(request, "</body></html>", 14);
-	}else {
-	  send_bad_request2(request);
-	}
-
+static int page_text(directory_page *page, const char *text) {
+    return page_append(page, text, strlen(text));
 }
 
+/* Escape text both in HTML content and in quoted link attributes. */
+static int page_html(directory_page *page, const char *text) {
+    while (*text) {
+        const char *replacement = NULL;
+        switch (*text) {
+            case '&': replacement = "&amp;"; break;
+            case '<': replacement = "&lt;"; break;
+            case '>': replacement = "&gt;"; break;
+            case '"': replacement = "&quot;"; break;
+            case '\'': replacement = "&#39;"; break;
+        }
+        if (replacement ? page_text(page, replacement) : page_append(page, text, 1))
+            return -1;
+        ++text;
+    }
+    return 0;
+}
+
+/* The existing request parser accepts only ordinary unescaped URL paths.
+ * Display other filesystem names as text instead of making invalid links. */
+static int listing_linkable(const char *name) {
+    for (; *name; ++name) {
+        unsigned char c = (unsigned char)*name;
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || strchr("-._~!$&'()*+,;=:@", c)))
+            return 0;
+    }
+    return 1;
+}
+
+static int listing_entry(directory_page *page, const char *base,
+                         const char *name, int is_dir) {
+    int link = listing_linkable(name);
+    if (link && (page_text(page, "<a href=\"") || page_html(page, base) ||
+                 page_html(page, name) ||
+                 (is_dir && page_text(page, "/")) || page_text(page, "\">")))
+        return -1;
+    if (page_text(page, is_dir ? "<img src=\"/res/folder.gif\" alt=\"\"> " :
+                                "<img src=\"/res/text.gif\" alt=\"\"> ") ||
+        page_html(page, name) || (is_dir && page_text(page, "/")) ||
+        (link && page_text(page, "</a>")) || page_text(page, "<br/>\n"))
+        return -1;
+    return 0;
+}
+
+void send_list_dir(http_request* request) {
+    char directory[MAX_FILE_PATH], base[sizeof(request->auth_target) + 2];
+    int n = snprintf(directory, sizeof(directory), "%s/%s%s%s",
+                     serv_conf.workdir, request->virtual_path,
+                     request->path, request->file);
+    if (n < 0 || (size_t)n >= sizeof(directory)) {
+        send_bad_request2(request);
+        return;
+    }
+    size_t target_len = strlen(request->auth_target);
+    if (!target_len) {
+        send_bad_request2(request);
+        return;
+    }
+    n = snprintf(base, sizeof(base), "%s%s", request->auth_target,
+                 request->auth_target[target_len - 1] == '/' ? "" : "/");
+    if (n < 0 || (size_t)n >= sizeof(base)) {
+        send_bad_request2(request);
+        return;
+    }
+    DIR *dp = opendir(directory);
+    if (!dp) {
+        send_bad_request2(request);
+        return;
+    }
+
+    directory_page page = {0};
+    int failed = page_text(&page, "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">"
+             "<title>Index of ") || page_html(&page, base) ||
+             page_text(&page, "</title></head><body><h1>Index of ") ||
+             page_html(&page, base) || page_text(&page, "</h1>\n");
+    if (!failed && strcmp(base, "/")) {
+        /* Absolute parent link works even when the incoming URL lacked '/'. */
+        char parent[sizeof(base)];
+        memcpy(parent, base, strlen(base) + 1);
+        parent[strlen(parent)-1] = '\0';
+        char *slash = strrchr(parent, '/');
+        if (slash) slash[1] = '\0';
+        failed = page_text(&page, "<a href=\"") || page_html(&page, parent) ||
+                 page_text(&page, "\"><img src=\"/res/back.gif\" alt=\"\"> ..</a><br/>\n");
+    }
+
+    /* Preserve directory-first ordering without storing file-name arrays. */
+    for (int pass = 0; !failed && pass < 2; ++pass) {
+        if (pass) rewinddir(dp);
+        for (;;) {
+            errno = 0;
+            struct dirent *entry = readdir(dp);
+            if (!entry) {
+                if (errno) failed = 1;
+                break;
+            }
+            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+            struct stat st;
+            if (fstatat(dirfd(dp), entry->d_name, &st, AT_SYMLINK_NOFOLLOW)) continue;
+            int is_dir = S_ISDIR(st.st_mode);
+            if ((!is_dir && !S_ISREG(st.st_mode)) || (pass == 0) != is_dir) continue;
+            if (listing_entry(&page, base, entry->d_name, is_dir)) {
+                failed = 1;
+                break;
+            }
+        }
+    }
+    closedir(dp);
+    if (!failed) failed = page_text(&page, "</body></html>");
+    if (failed) {
+        free(page.data);
+        send_internal_error2(request);
+        return;
+    }
+
+    strcpy(request->connection, "close");
+    char header[512];
+    n = snprintf(header, sizeof(header),
+        "%s 200 OK\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\n"
+        "Content-Length: %zu\r\n%s\r\n", request->httpv, page.len,
+        request->authenticated_realm ? "Cache-Control: private, no-store\r\n" : "");
+    if (n > 0 && (size_t)n < sizeof(header) &&
+        socket_write(request, header, n) == n && strcmp(request->method, HTTP_HEAD))
+        (void)socket_write(request, page.data, (int)page.len);
+    free(page.data);
+}
 
 #endif
 
@@ -920,37 +990,22 @@ int find_default_page(http_request* request){
  return found;
 }
 
-char* get_content_type(char* file, char* ct){
-
-	char* ptr;
-	char ext[64];
-	int n = 0;
-	int all_ok=0;
-
-	if((ptr=strstr(file,"."))!=NULL){
-	 strcpy(&ext[0],ptr);
-	}
-
-	while(1){
-	 if(serv_conf.content_types[n]==NULL) break;
-	  if(strcmp(&serv_conf.content_types[n]->file_ext[0], &ext[0])==0) {
- 	    strcpy(&ct[0], &serv_conf.content_types[n]->content_type[0]);
-	    all_ok=1;
-	    break;
-	  }
-	 n++;
-	}
-
-	if(!all_ok) {
-	  strcpy(ct,"text/html");
-	}
-
-	// TODO: Bad fix for type="module"
-	if(ends_with(file,".js")==0){
-	  strcpy(ct,"text/javascript");
-	}
-
- return ct;
+char* get_content_type(char* file, char* ct) {
+    const char *ext = strrchr(file, '.');
+    if (ext) {
+        if (!strcmp(ext, ".js")) {
+            strcpy(ct, "text/javascript");
+            return ct;
+        }
+        for (size_t i = 0; i < MAX_CONTENT_TYPES && serv_conf.content_types[i]; ++i) {
+            if (!strcmp(serv_conf.content_types[i]->file_ext, ext)) {
+                strcpy(ct, serv_conf.content_types[i]->content_type);
+                return ct;
+            }
+        }
+    }
+    strcpy(ct, "text/html");
+    return ct;
 }
 
 
@@ -1921,32 +1976,16 @@ int read_post_data(http_request *request, unsigned int len){
     return request->post_data_len;
 }
 
-virtual_host* get_virtual_host(char* host){
-
-	int n = 0;
-	char tmp[256];
-	char htmp[256];
-	virtual_host* h_ptr = NULL;
-	char *ptr;
-
-	strcpy(htmp, host);
-	if((ptr=strstr(htmp,":"))!=NULL){
-	 htmp[ptr-htmp]='\0';
-	}
-
-	while(1){
-	  if(serv_conf.v_hosts[n]==NULL) break;
-	  sprintf(tmp,"%s", &serv_conf.v_hosts[n]->name[0]);
-	  if(strcmp(tmp,htmp)==0){
-	    h_ptr=serv_conf.v_hosts[n];
-	    break;
-	  }
-	 n++;
-	}
-
- return h_ptr;
+virtual_host* get_virtual_host(char* host) {
+    if (!host) return NULL;
+    size_t len = strcspn(host, ":");
+    for (size_t i = 0; i < MAX_VIRTUAL_HOSTS && serv_conf.v_hosts[i]; ++i) {
+        virtual_host *candidate = serv_conf.v_hosts[i];
+        if (strlen(candidate->name) == len && !strncasecmp(candidate->name, host, len))
+            return candidate;
+    }
+    return NULL;
 }
-
 
 
 static int exec_request_limited(corny_socket sockfd, char* clientIP, void* cSSL, int last);
@@ -2343,12 +2382,11 @@ int is_regular_file(const server_conf* serv, const http_request* request) {
 
     char path[MAX_FILE_PATH];
 
-    sprintf(path, "%s/%s%s%s", serv->workdir, request->virtual_path, request->path, request->file);
-
+    int n = snprintf(path, sizeof(path), "%s/%s%s%s",
+                     serv->workdir, request->virtual_path, request->path, request->file);
+    if (n < 0 || (size_t)n >= sizeof(path)) return 0;
     struct stat path_stat;
-    stat(path, &path_stat);
-
-    return S_ISREG(path_stat.st_mode);
+    return stat(path, &path_stat) == 0 && S_ISREG(path_stat.st_mode);
 }
 
 void free_request(http_request* r){
