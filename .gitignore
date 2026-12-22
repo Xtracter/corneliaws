@@ -16,3 +16,8 @@
 # Local Preview 4 upload store and runtime logs
 /uploads/
 /log/*.log
+
+# Native Windows OpenSSL runtime libraries
+/bin/libcrypto-*-x64.dll
+/bin/libssl-*-x64.dll
+
