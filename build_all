@@ -1,13 +1,23 @@
 #!/bin/bash
+set -e
 
-clear
+cd -- "$(dirname -- "$0")"
+
+case "$#" in
+    0) set -- all ;;
+    1)
+        case "$1" in
+            all|nossl|no_ssl|no-ssl-no-warn|no_ssl_no_warn) ;;
+            *) echo "Usage: $0 [all|nossl|no_ssl|no-ssl-no-warn|no_ssl_no_warn]" >&2; exit 2 ;;
+        esac
+        ;;
+    *) echo "Usage: $0 [all|nossl|no_ssl|no-ssl-no-warn|no_ssl_no_warn]" >&2; exit 2 ;;
+esac
+
 cat conf/head.txt
-make
+make "$@"
 
-
-echo ----------- CORNELIA INSTALLED OK ------------
-echo Please set CORNELIA_HOME to cornelia base dir. ie. export CORNELIA_HOME=$(pwd)
-echo Start Cornelia: bin/startup.sh
-echo Stop Cornelia: bin/shutdown.sh
-
-
+echo "----------- CORNELIA INSTALLED OK ------------"
+printf 'export CORNELIA_HOME=%q\n' "$PWD"
+echo "Start Cornelia: bin/cornelia.sh start http"
+echo "Stop Cornelia:  bin/cornelia.sh stop http"

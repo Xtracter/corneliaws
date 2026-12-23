@@ -64,7 +64,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #define D_404_NOT_FOUND			"404 Not Found"
 #define D_200_OK			"200 OK"
 #define D_500_INTERNAL_SERVER_ERROR 	"500 Internal Server Error"
-#define D_400_FORBIDDEN 		"400 Forbidden"
+#define D_403_FORBIDDEN 		"403 Forbidden"
 #define BUFF_SIZE 			5000
 
 #define HTTP_PROTO			"http"
@@ -764,7 +764,7 @@ void send_forbidden(http_request* request){
     http_response response;
     memset(&response, 0, sizeof(response));
     response.request = request;
-    send_error_page(&response, D_400_FORBIDDEN, forbidden);
+    send_error_page(&response, D_403_FORBIDDEN, forbidden);
 }
 
 void send_internal_error(http_response* response){
@@ -2108,11 +2108,25 @@ static int exec_request_limited(int sockfd, char* clientIP, void* cSSL, int last
 
 	if(parse_h<0 && find_default_page(&request)==0){
 	 if(c_debug) printf("[no default page]\n");
-	  if((strcmp(&serv_conf.allow_dir_listing[0],"yes"))==0){
-	    send_list_dir(&request);
-	  }else {
-	    send_forbidden(&request);
-	  }
+        /* A missing path is not a directory with listing disabled. */
+        char directory[MAX_FILE_PATH];
+        struct stat st;
+        int n = snprintf(directory, sizeof(directory), "%s/%s%s%s",
+                         serv_conf.workdir, request.virtual_path,
+                         request.path, request.file);
+        if (n < 0 || (size_t)n >= sizeof(directory)) {
+            send_forbidden(&request);
+        } else if (stat(directory, &st) < 0) {
+            if (errno == ENOENT || errno == ENOTDIR)
+                send_bad_request2(&request);
+            else
+                send_forbidden(&request);
+        } else if (S_ISDIR(st.st_mode) &&
+                   strcmp(serv_conf.allow_dir_listing, "yes") == 0) {
+            send_list_dir(&request);
+        } else {
+            send_forbidden(&request);
+        }
         free_request(&request);
         return CONN_CLOSE;
     }
@@ -2234,9 +2248,7 @@ int is_regular_file(const server_conf* serv, const http_request* request) {
     sprintf(path, "%s/%s%s%s", serv->workdir, request->virtual_path, request->path, request->file);
 
     struct stat path_stat;
-    stat(path, &path_stat);
-
-    return S_ISREG(path_stat.st_mode);
+    return stat(path, &path_stat) == 0 && S_ISREG(path_stat.st_mode);
 }
 
 void free_request(http_request* r){
