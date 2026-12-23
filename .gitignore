@@ -1,3 +1,11 @@
 # Runtime files
 /log/*.log
 /run/
+
+# Linux build artifacts
+/bin/cornelia_d
+/bin/findip
+/bin/ftp_cornelia
+/bin/jspz
+/bin/mkpasswd
+/bin/readraw

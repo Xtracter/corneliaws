@@ -132,3 +132,19 @@ Cornelia also includes a home brewed simple version of JSP <a href="JSPZ.md">JSP
 Good Luck / Fredrik. 
 
 
+
+## Ubuntu build dependencies
+
+Install the required packages before building:
+
+    sudo apt update
+    sudo apt install build-essential libssl-dev zlib1g-dev python3 openssl
+
+Build:
+
+    ./build_all
+
+Run HTTP and HTTPS smoke tests:
+
+    python3 tests/linux-smoke.py
+    python3 tests/linux-smoke.py --tls
