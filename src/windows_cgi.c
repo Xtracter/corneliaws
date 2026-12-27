@@ -5,6 +5,7 @@
  */
 #include "../include/platform_win.h"
 #include "../include/cgi_response.h"
+#include "../include/jspz_win_paths.h"
 #include "../include/misc.h"
 #include <ctype.h>
 #include <limits.h>
@@ -33,6 +34,19 @@ static const cgi_exec *mapping(const server_conf *conf, const char *filename) {
     return NULL;
 }
 
+static int jspz_extension(const char *ext) {
+    return !_stricmp(ext, ".jspz") || !_stricmp(ext, ".jsp");
+}
+
+static int jspz_mapping(const cgi_exec *entry) {
+    if (!jspz_extension(entry->ext)) return 0;
+    if (!strcmp(entry->exec, "[jspz]")) return 1;
+    const char *name = entry->exec;
+    for (const char *p = name; *p; ++p)
+        if (*p == '/' || *p == '\\') name = p+1;
+    return !_stricmp(name, "jspz.exe");
+}
+
 int corny_win_cgi_extension(const server_conf *conf, const char *filename) {
     return mapping(conf, filename) != NULL;
 }
@@ -53,6 +67,8 @@ int corny_win_cgi_config(const server_conf *conf) {
         if (!strcmp(entry->exec, "[native]")) {
             if (_stricmp(entry->ext, ".cgi") && _stricmp(entry->ext, ".exe"))
                 goto invalid;
+        } else if (!strcmp(entry->exec, "[jspz]")) {
+            if (!jspz_extension(entry->ext)) goto invalid;
         } else if (!absolute_exe(entry->exec)) {
             goto invalid;
         }
@@ -60,7 +76,7 @@ int corny_win_cgi_config(const server_conf *conf) {
     return 0;
 invalid:
     fprintf(stderr, "Invalid Windows CGI mapping. Use .cgi=[native], "
-                    ".exe=[native], or an absolute .exe interpreter path.\n");
+                    ".exe=[native], .jspz=[jspz], or an absolute .exe interpreter path.\n");
     return -1;
 }
 
@@ -233,7 +249,7 @@ static int connection_nominates(const http_request *req, const char *name, size_
 }
 
 static char *build_env(const http_request *req, const server_conf *conf,
-                       const cgi_script *s) {
+                       const cgi_script *s, const cgi_exec *entry) {
     cgi_env e = {{0}, 0, 1}; /* extra terminating NUL */
     char *block = NULL;
     char windows[MAX_PATH], temp[MAX_PATH], docroot[MAX_PATH], path[2*MAX_PATH];
@@ -281,6 +297,26 @@ static char *build_env(const http_request *req, const server_conf *conf,
     };
     for (size_t i = 0; pairs[i][0]; ++i)
         if (add_env(&e, pairs[i][0], pairs[i][1])) goto done;
+    /* Discover Java in the trusted server environment, not the sanitized CGI
+       PATH. Forward only the selected executable and only to JSPZ. */
+    if (jspz_mapping(entry)) {
+        wchar_t *jdk = malloc(CORNY_JSPZ_PATH_CAP * sizeof(*jdk));
+        if (!jdk) goto done;
+        char selected[CGI_PATH_CAP];
+        int bytes = 0;
+        BOOL substituted = FALSE;
+        if (!corny_jspz_default_java(jdk, CORNY_JSPZ_PATH_CAP)) {
+            if (GetACP() == CP_UTF8)
+                bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+                    jdk, -1, selected, sizeof(selected), NULL, NULL);
+            else
+                bytes = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS,
+                    jdk, -1, selected, sizeof(selected), NULL, &substituted);
+        }
+        free(jdk);
+        if (bytes && !substituted && add_env(&e, CORNY_JSPZ_ENV_NAME, selected))
+            goto done;
+    }
     if (req->authenticated_user[0] &&
         (add_env(&e, "REMOTE_USER", req->authenticated_user) ||
          add_env(&e, "AUTH_TYPE", "Basic"))) goto done;
@@ -426,7 +462,9 @@ static const char *run_cgi(const http_request *request, const cgi_exec *entry,
     if (!strcmp(entry->exec, "[native]")) {
         strcpy(exe, s->script);
     } else {
-        DWORD n = GetFullPathNameA(entry->exec, sizeof(exe), exe, NULL);
+        const char *interpreter = !strcmp(entry->exec, "[jspz]")
+            ? "bin/jspz.exe" : entry->exec;
+        DWORD n = GetFullPathNameA(interpreter, sizeof(exe), exe, NULL);
         if (!n || n >= sizeof(exe) || !absolute_exe(exe)) return error;
     }
     int n = !strcmp(entry->exec, "[native]")
@@ -611,7 +649,7 @@ void corny_win_cgi_response(http_request *request, const server_conf *conf) {
         return;
     }
 
-    char *env = build_env(request, conf, &script);
+    char *env = build_env(request, conf, &script, entry);
     if (!env) {
         close_script(&script);
         corny_win_status_response(request, "400 Bad Request", 1); return;

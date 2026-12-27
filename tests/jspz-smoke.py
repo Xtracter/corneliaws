@@ -45,7 +45,7 @@ EXPECTED = b"hello|POST|Alice|5|0001ff0d0a" + TAIL
 
 with tempfile.TemporaryDirectory(prefix="Cornelia JSPZ ") as directory:
     home = Path(directory)
-    for folder in ("conf", "log", "www", "cgi-bin", "jspz", "cert"):
+    for folder in ("conf", "log", "www", "cgi-bin", "jspz", "cert", "bin"):
         (home / folder).mkdir()
     shutil.copyfile(ROOT / "jspz/Jspz.java", home / "jspz/Jspz.java")
     page = home / "cgi-bin/test.jspz"
@@ -57,8 +57,8 @@ with tempfile.TemporaryDirectory(prefix="Cornelia JSPZ ") as directory:
                QUERY_STRING="invalid&name=Alice", CONTENT_LENGTH=str(len(PAYLOAD)),
                CONTENT_TYPE="application/octet-stream")
 
-    def standalone(command):
-        result = subprocess.run(command, env=env, input=PAYLOAD, capture_output=True, timeout=30)
+    def standalone(command, child_env=env):
+        result = subprocess.run(command, env=child_env, input=PAYLOAD, capture_output=True, timeout=30)
         assert result.returncode == 0, result.stderr.decode(errors="replace")
         header, body = result.stdout.split(b"\r\n\r\n", 1)
         assert header == b"Content-Type: text/plain; charset=UTF-8", header
@@ -87,9 +87,36 @@ with tempfile.TemporaryDirectory(prefix="Cornelia JSPZ ") as directory:
 
     wrapper = ROOT / "bin/jspz.exe"
     assert wrapper.is_file(), "Build native jspz.exe first."
-    (home / "conf/jspz-java.path").write_text(str(java) + "\n", encoding="utf-8")
-    standalone([str(wrapper), str(page)])
-    print("PASS: Windows native launcher, JDK path, standard IO")
+    # The shipped [jspz] mapping resolves the launcher relative to the
+    # installation, even when the repository and server home differ.
+    shutil.copyfile(wrapper, home / "bin/jspz.exe")
+    wrapper = home / "bin/jspz.exe"
+    launch = [str(wrapper), str(page)]
+    override = home / "conf/jspz-java.path"
+    discovery_env = dict(env)
+    discovery_env.pop("CORNY_JSPZ_JAVA", None)
+    discovery_env.pop("JAVA_HOME", None)
+    # Keep system directories available, but remove other Java PATH entries.
+    windows_dir = Path(os.environ["SystemRoot"])
+    discovery_env["PATH"] = str(windows_dir / "System32") + os.pathsep + str(windows_dir)
+    jdk_root = java.parent.parent
+    if java.parent.name.lower() == "bin":
+        standalone(launch, dict(discovery_env, JAVA_HOME=str(jdk_root)))
+        print("PASS: Windows JSPZ JAVA_HOME, no override file")
+    else:
+        print("SKIP: JAVA_HOME test (java.exe is not under a JDK bin directory)")
+    path_env = dict(discovery_env, PATH=str(java.parent) + os.pathsep + discovery_env["PATH"])
+    standalone(launch, dict(path_env, JAVA_HOME=str(home / "missing-jdk")))
+    print("PASS: Windows JSPZ PATH fallback, no override file")
+    override.write_text('"' + str(java) + '"\n', encoding="utf-8-sig")
+    standalone(launch, discovery_env)
+    override.write_text(str(home / "missing-java.exe") + "\n", encoding="utf-8")
+    invalid = subprocess.run(launch, env=path_env, input=PAYLOAD,
+                             capture_output=True, timeout=30)
+    assert invalid.returncode != 0 and not invalid.stdout
+    assert b"invalid conf/jspz-java.path override" in invalid.stderr
+    override.unlink()
+    print("PASS: Windows JSPZ optional quoted override, invalid override fails closed")
 
     if args.tls:
         key, cert = home/"cert/key.pem", home/"cert/cert.pem"
@@ -105,7 +132,7 @@ with tempfile.TemporaryDirectory(prefix="Cornelia JSPZ ") as directory:
         "server.allow_dir_listning=no\nserver.allow.http.put=no\nserver.allow.http.delete=no\n"
         "server.max_post_data=2097152\nserver.keep_alive.timeout=2000000\n"
         "server.tls.certcrt=cert/cert.pem\nserver.tls.keycrt=cert/key.pem\n[server_conf]\n"
-        "[cgi_exec_conf]\n.jspz=" + wrapper.as_posix() + "\n[cgi_exec_conf]\n",
+        "[cgi_exec_conf]\n.jspz=[jspz]\n[cgi_exec_conf]\n",
         encoding="utf-8")
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
@@ -113,7 +140,16 @@ with tempfile.TemporaryDirectory(prefix="Cornelia JSPZ ") as directory:
     command = [str(ROOT/"bin"/("cornelia_tls.exe" if args.tls else "cornelia_d.exe")),
                "-tls" if args.tls else "-http", "-tls_p" if args.tls else "-p", str(port),
                "-c", str(config)]
-    proc = subprocess.Popen(command, cwd=home, env=dict(os.environ, CORNELIA_HOME=str(home)),
+    # Test the server-side resolution with no override file. HTTP uses
+    # JAVA_HOME; TLS deliberately uses a PATH-only Java configuration.
+    server_env = dict(os.environ, CORNELIA_HOME=str(home),
+                      PATH=str(java.parent) + os.pathsep + os.environ.get("PATH", ""))
+    server_env.pop("CORNY_JSPZ_JAVA", None)
+    if args.tls or java.parent.name.lower() != "bin":
+        server_env.pop("JAVA_HOME", None)
+    else:
+        server_env["JAVA_HOME"] = str(jdk_root)
+    proc = subprocess.Popen(command, cwd=home, env=server_env,
                             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
 
     def request(method, path, body=None):

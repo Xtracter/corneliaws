@@ -25,44 +25,54 @@ In MSYS2 UCRT64, from your repository directory:
 The normal Windows `http` and `tls` build targets also compile the launcher.
 No JDK is required to build the C server itself.
 
-## Set the JDK
+## Get started: no Java configuration file required
 
-In Windows CMD, check your installation:
+Install a full JDK 21 (or compatible newer JDK). Cornelia discovers Java in
+this order:
 
+1. Optional local `conf/jspz-java.path` override.
+2. `%JAVA_HOME%\bin\java.exe`.
+3. `java.exe` in the absolute directories on the server's PATH.
+
+Check from Windows CMD:
+
+    java -version
     echo %JAVA_HOME%
-    "%JAVA_HOME%\bin\java.exe" -version
 
-If JAVA_HOME points at your real JDK installation, create the local
-configuration with:
+If Java is not on PATH, set JAVA_HOME to the JDK directory (not its bin
+directory or the executable itself), for example:
 
-    echo %JAVA_HOME%\bin\java.exe>conf\jspz-java.path
+    set "JAVA_HOME=C:\Program Files\Java\jdk-21"
 
-Otherwise create `conf/jspz-java.path` with a text editor. It must contain
-one UTF-8 line, an absolute path to the actual JDK's java.exe. For example
-(adjust to the installed path):
+The change applies to the CMD session and its child processes. Restart
+Cornelia from that session after changing the environment.
+
+You can optionally create `conf/jspz-java.path` with a text editor. It must
+contain a single UTF-8 line specifying the absolute path to the actual
+JDK's java.exe. For example:
 
     C:\Program Files\Java\jdk-21\bin\java.exe
 
-Do not surround the path with quotes. This local file is gitignored.
-The launcher uses the configured executable directly, not a command shell
-or PATH search. Cornelia's CGI environment does not inherit JAVA_HOME or
-the caller's PATH, and no new variables are passed through to CGI.
+A surrounding pair of quotes is accepted, but is not necessary. This file
+is gitignored and Windows-only. If it exists but is invalid, JSPZ fails
+rather than silently using a different installation. Remove the file to
+restore automatic discovery. Cornelia can start and serve normal content
+without Java; only JSPZ requests require a JDK.
 
-## Enable the trusted interpreter mapping
+Java is launched directly without a shell. The Windows CGI server forwards
+only the selected Java executable to JSPZ, not the server's full PATH or
+other environment variables. Relative and empty PATH entries are ignored.
 
-Edit the existing `[cgi_exec_conf]` section of
-`conf/corny-windows.conf` and add a single .jspz mapping with the absolute
-path to your compiled native launcher. Example:
+## Default interpreter mapping
 
-    .jspz=C:/Users/Admin/GIT/corneliaws/bin/jspz.exe
+The shipped `conf/corny-windows.conf` includes the following mapping:
 
-You may additionally enable the legacy .jsp extension:
+    .jspz=[jspz]
 
-    .jsp=C:/Users/Admin/GIT/corneliaws/bin/jspz.exe
-
-Do not put quotes around the path; ordinary spaces in directory names
-are supported. Do not duplicate the CGI configuration section. Keep
-.cgi and .exe mappings and all other configuration unchanged.
+It resolves to `bin/jspz.exe` under the Cornelia installation. No absolute
+repository path is needed. The legacy absolute interpreter mapping remains
+supported if you have a custom installation. Optionally add
+`.jsp=[jspz]` in the same `[cgi_exec_conf]` section to enable .jsp files.
 
 The Windows CGI server executes trusted templates from the flat dedicated
 `cgi-bin` directory. Do not move the engine or application templates into
@@ -72,7 +82,7 @@ server after changing the mapping.
 
 ## Try it
 
-From CMD, with the local JDK path configured, the launcher can run
+From CMD, with a JDK installed and discoverable, the launcher can run
 a template directly:
 
     bin\jspz.exe cgi-bin\jspz-demo.jspz
@@ -100,7 +110,9 @@ Both tests use disposable homes and configuration. They do not modify
 your real CGI mapping, local JDK-selection file, site, or certificate.
 On Linux, `python3 tests/jspz-smoke.py` tests just the new portable Java
 renderer with Java 21; the original Linux C launcher remains unchanged.
-The Windows tests additionally check the native interpreter and CGI server.
+The Windows tests additionally check automatic discovery via JAVA_HOME and
+PATH, the optional override, and installation-relative CGI mapping over
+HTTP and TLS.
 
 ## Compatibility and security limits
 
@@ -125,7 +137,8 @@ enforces resource/lifecycle boundaries, not a Java security sandbox.
 Do not enable write access to the CGI directory or JDK selection file for
 untrusted users. The feature is local-development only.
 
-Verification: portable renderer tested on Java 21/Linux against a fixture
-with directives, declarations, UTF-8, escapes, raw parameters, binary body,
-malformed Java, and the existing www/test.jspz source. The native C launcher
-and Windows server execution still require the Windows build and tests.
+Verification: the portable renderer is tested on Java 21/Linux against a
+fixture with directives, declarations, UTF-8, escapes, raw parameters,
+binary body, malformed Java, and the existing www/test.jspz source. The
+new native discovery and Windows CGI changes require the Windows build
+and HTTP/TLS regression tests.
