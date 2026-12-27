@@ -1,36 +1,16 @@
-# gcc 9.4.0
-CC=gcc
+# Select a native build by default. Override PLATFORM=linux or PLATFORM=windows.
+ifeq ($(origin PLATFORM), undefined)
+  ifeq ($(OS),Windows_NT)
+    PLATFORM := windows
+  else
+    PLATFORM := linux
+  endif
+endif
 
-all:	webs misc
-
-nossl:	no_ssl misc
-
-no-ssl-no-warn: no_ssl_no_warn misc
-
-webs:
-	$(CC) -o bin/cornelia_d -std=c99 -Wall -Wextra -O3 -Iopenssl/include/ -Llibz -Lopenssl/ src/conf.c src/base64.c src/misc.c src/compress2.c src/webs.c src/ssl.c src/tls.c src/tls_client.c -lcrypt -lssl -lcrypto -lz
-
-no_ssl:
-	$(CC) -o bin/cornelia_d -std=c99 -DNO_SSL=TRUE -Wall -Wextra -O3 -Llibz src/conf.c src/base64.c src/misc.c src/webs.c src/compress2.c -lcrypt -lz
-
-no_ssl_no_warn:
-	$(CC) -o bin/cornelia_d -std=c99 -DNO_SSL=TRUE -Llibz src/conf.c src/base64.c src/misc.c src/webs.c src/compress2.c -lcrypt -lz
-
-misc:
-	$(CC) -o bin/mkpasswd -Wall -Wextra -O3 src/mkpasswd.c -lcrypt
-	$(CC) -o bin/ftp_cornelia -std=c99 -Wall -Wextra -O3 -Iopenssl/include/ -Lopenssl/ src/ftps.c src/misc.c src/ftp.c -lcrypt -lssl -lcrypto 
-	$(CC) -o bin/findip src/findlip.c
-	$(CC) -o bin/jspz -std=c99 -Wall -O3 src/jspz.c
-	$(CC) -o bin/readraw -std=c99 -O3 src/readraw.c
-
-
-clean:
-	-rm bin/jspz
-	-rm bin/findip
-	-rm bin/ftp_cornelia
-	-rm bin/cornelia_d
-	echo > log/error.log
-	echo > log/access.log
-	-rm -rf JSPZWD
-
-
+ifeq ($(PLATFORM),windows)
+  include makefile.windows
+else ifeq ($(PLATFORM),linux)
+  include makefile.linux
+else
+  $(error Unsupported PLATFORM=$(PLATFORM); use linux or windows)
+endif

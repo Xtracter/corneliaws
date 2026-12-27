@@ -46,7 +46,9 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 #include <stdio.h>
 #include <string.h>
+#include "platform.h"
 #include <unistd.h>
+#ifndef _WIN32
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -63,9 +65,18 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include <stdarg.h>
 #include <signal.h>
 #include <sys/wait.h>
+#else
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <signal.h>
+#include <time.h>
+#include <dirent.h>
+#endif
 
 int check_shutdown(int mode);
-void handle_request(int sockfd, char* clientIP, void* cSSL);
+void handle_request(corny_socket sockfd, char* clientIP, void* cSSL);
 void set_user_proxy(char* cmd);
 
 typedef struct tls_client_t {
@@ -111,13 +122,13 @@ typedef struct auth_t {
 
         char realm[128];
         char path[1024];
-        char base64auth[256];
+        char password_file[256];
 
 } auth_conf;
 
 typedef struct cgi_exec_t {
 	char ext[16];
-	char exec[128];
+	char exec[512];
 } cgi_exec;
 
 typedef struct content_type_t {
@@ -129,7 +140,7 @@ typedef struct content_type_t {
 
 typedef struct http_request_t {
 
-	int   sockfd;
+	corny_socket sockfd;
 	char  request[2048];
         char  method[12];
         char  file[256];
@@ -137,6 +148,9 @@ typedef struct http_request_t {
         char  query_string[2048];
         char  httpv[12];
         char  clientIP[16];
+        char  auth_target[2048];
+        char  authenticated_user[64];
+        const auth_conf *authenticated_realm;
         char  clientDomain[1024];
         char* headers[MAX_HTTP_HEADERS];
         int   headers_len;
@@ -150,7 +164,7 @@ typedef struct http_request_t {
 
 typedef struct http_response_t {
 
-        int sockfd;
+        corny_socket sockfd;
         http_request* request;
         char  content_type[128];
         int   content_length;
@@ -203,7 +217,6 @@ void  send_options_reply(http_request* request);
 void  send_bad_request(http_response* response, char* code);
 void  send_forbidden(http_request* request);
 void  send_internal_error(http_response* response);
-void  list_dir (const char* dir, char* buffer);
 void  send_list_dir(http_request* request);
 int   find_default_page(http_request* request);
 char* get_content_type(char* file, char* ct);
@@ -211,9 +224,6 @@ char* get_head(http_response* response, char* head, char* code, int skipcl, int 
 int   exec_cgi(http_response* response, const char* exe_ptr);
 int   write_plain_file(const http_response* response, int len, char*path, char* fil);
 char* getExecutable(const char* file);
-char* get_user(const char* basic, char* buff);
-int   get_user_pass_from_file(const char* file, const char* base64);
-int   handle_auth(http_request* request);
 void  exec_response(http_request *request);
 int   handle_virtual_files(http_request* request);
 int   parse_http(char* buffer, http_request* request);
@@ -221,8 +231,8 @@ void  dump_request(http_request* r);
 char* get_header(const http_request *request, const char* header);
 void  parse_headers(char* buffer, http_request* request);
 int   read_post_data(http_request *request, unsigned int len);
-void  handle_request(int sockfd, char* clientIP, void* cSSL);
-int   exec_request(int sockfd, char* clientIP, void* cSSL);
+void  handle_request(corny_socket sockfd, char* clientIP, void* cSSL);
+int   exec_request(corny_socket sockfd, char* clientIP, void* cSSL);
 void  free_request(http_request* r);
 void  free_response(http_response* r);
 void  parse_env(http_response* res);
@@ -234,7 +244,7 @@ int   socket_read(const http_request* request, char* buffer, int len);
 int   socket_write(const http_request* request, const char* buffer, int len);
 int   proxy_read(int sockfd, char* buffer, int len, void* cSSL);
 int   proxy_write(int sockfd, const char* buffer, int len, void* cSSL, void* pSSL);
-int   exec_request(int sockfd, char* clientIP, void* cSSL);
+int   exec_request(corny_socket sockfd, char* clientIP, void* cSSL);
 void  check_conf(int use_ssl, int use_tls);
 int   handle_proxy(int sockfd, http_request* request);
 int   proxy_connect(char* clientIP, int port);

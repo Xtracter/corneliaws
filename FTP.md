@@ -3,7 +3,8 @@
 
 <h2>Simple FTP/FTPS Server</h2>
 A simple FTP server is provided in the Cornalia package.</br>
-Users are defined in conf/ftp.passwd and has READ and WRITE access.<br/>
+Users are defined in conf/ftp.passwd and have READ and WRITE access.<br/>
+Preview 3 uses the same PBKDF2 password records as HTTP. Regenerate all old records using the new mkpasswd tool (see AUTH.md); old DES records are rejected. FTP remains experimental. Use FTPS, not cleartext FTP, for credentials.<br/>
 <i>anonymous</i> can be set to accept but has only READ access.
 <p>
 <b>WARNING! Cornelia FTP Server is probably highy insecure at this stage. Do not use in a public context</b><p>

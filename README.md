@@ -1,3 +1,17 @@
+# CorneliaWS — Linux and Windows
+
+A lightweight native C99 web server with a shared HTTP and authentication core.
+
+**Unified integration branch:** see [UNIFIED.md](UNIFIED.md) for the current
+build commands, password migration, feature differences and regression tests.
+The Windows implementation is documented in [WINDOWS.md](WINDOWS.md).
+The original Linux documentation follows. Historical preview installation
+directions in other documents are superseded by UNIFIED.md.
+
+The shared password format is now PBKDF2-HMAC-SHA256. Existing DES records
+must be regenerated, and local password files and private keys must not be
+committed. See [AUTH.md](AUTH.md).
+
 
 <div >
 <a href="http://194.104.94.83/">
