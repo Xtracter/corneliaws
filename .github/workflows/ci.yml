@@ -1,0 +1,39 @@
+name: CorneliaWS CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux (GCC, HTTP and TLS)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libssl-dev zlib1g-dev python3 openssl
+
+      - name: Build and test CGI parser
+        run: |
+          ./build_all
+          make cgi-test cgi-parser-test
+
+      - name: HTTP and TLS regression tests
+        run: |
+          python3 tests/linux-smoke.py
+          python3 tests/linux-smoke.py --tls
+          python3 tests/linux-maintenance-smoke.py
+          python3 tests/linux-maintenance-smoke.py --tls
+          python3 tests/auth-smoke.py
+          python3 tests/auth-smoke.py --tls
+
