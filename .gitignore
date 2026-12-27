@@ -1,6 +1,7 @@
-# Runtime files
+# Runtime state
 /log/*.log
 /run/
+/uploads/
 
 # Linux build artifacts
 /bin/cornelia_d
@@ -9,3 +10,24 @@
 /bin/jspz
 /bin/mkpasswd
 /bin/readraw
+
+# Windows build artifacts
+/bin/cornelia_d.exe
+/bin/cornelia_tls.exe
+/bin/mkpasswd.exe
+/bin/libcrypto-*-x64.dll
+/bin/libssl-*-x64.dll
+/cgi-bin/hello-win.cgi
+
+# Test artifacts
+/tests/cgi-fixture.cgi
+/tests/cgi-response-test
+/tests/__pycache__/
+
+# Local passwords and TLS keys; ignoring does not untrack existing files
+/conf/*.passwd
+/conf/*.passwd.*
+/cert/.passwd
+/cert/*.key
+/cert/*-key.pem
+/cert/*-cert.pem

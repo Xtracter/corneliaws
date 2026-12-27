@@ -1,0 +1,45 @@
+# gcc 9.4.0
+CC=gcc
+
+.PHONY: all nossl no-ssl-no-warn webs no_ssl no_ssl_no_warn misc cgi-test cgi-parser-test clean
+
+all:	webs misc
+
+nossl:	no_ssl misc
+
+no-ssl-no-warn: no_ssl_no_warn misc
+
+webs:
+	$(CC) -o bin/cornelia_d -std=c99 -Wall -Wextra -O3 -Iopenssl/include/ -Llibz -Lopenssl/ src/password.c src/http_auth.c src/conf.c src/base64.c src/misc.c src/compress2.c src/webs.c src/ssl.c src/tls.c src/tls_client.c -lssl -lcrypto -lz
+
+no_ssl:
+	$(CC) -o bin/cornelia_d -std=c99 -DNO_SSL=TRUE -Wall -Wextra -O3 -Llibz src/password.c src/http_auth.c src/conf.c src/base64.c src/misc.c src/webs.c src/compress2.c -Iopenssl/include/ -Lopenssl/ -lcrypto -lz
+
+no_ssl_no_warn:
+	$(CC) -o bin/cornelia_d -std=c99 -DNO_SSL=TRUE -Llibz src/password.c src/http_auth.c src/conf.c src/base64.c src/misc.c src/webs.c src/compress2.c -Iopenssl/include/ -Lopenssl/ -lcrypto -lz
+
+misc:
+	$(CC) -o bin/mkpasswd -Wall -Wextra -O3 -Iopenssl/include/ -Lopenssl/ src/mkpasswd.c src/password.c -lcrypto
+	$(CC) -o bin/ftp_cornelia -std=c99 -Wall -Wextra -O3 -Iopenssl/include/ -Lopenssl/ src/ftps.c src/misc.c src/ftp.c src/password.c -lssl -lcrypto
+	$(CC) -o bin/findip src/findlip.c
+	$(CC) -o bin/jspz -std=c99 -Wall -O3 src/jspz.c
+	$(CC) -o bin/readraw -std=c99 -O3 src/readraw.c
+
+
+# Compile the native Linux CGI fixture used by auth-smoke.py.
+cgi-test:
+	$(CC) -std=c99 -Wall -Wextra -O2 tests/cgi-fixture.c -o tests/cgi-fixture.cgi
+
+cgi-parser-test:
+	$(CC) -std=c99 -Wall -Wextra -Werror -O2 src/cgi_response.c tests/cgi-response-test.c -o tests/cgi-response-test
+	./tests/cgi-response-test
+
+clean:
+	-rm -f bin/mkpasswd bin/readraw tests/cgi-fixture.cgi tests/cgi-response-test
+	-rm bin/jspz
+	-rm bin/findip
+	-rm bin/ftp_cornelia
+	-rm bin/cornelia_d
+	echo > log/error.log
+	echo > log/access.log
+	-rm -rf JSPZWD

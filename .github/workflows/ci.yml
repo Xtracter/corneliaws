@@ -1,0 +1,89 @@
+name: CorneliaWS CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux (GCC, HTTP and TLS)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libssl-dev zlib1g-dev python3 openssl
+
+      - name: Build and test CGI parser
+        run: |
+          ./build_all
+          make cgi-test cgi-parser-test
+
+      - name: HTTP and TLS regression tests
+        run: |
+          python3 tests/linux-smoke.py
+          python3 tests/linux-smoke.py --tls
+          python3 tests/linux-maintenance-smoke.py
+          python3 tests/linux-maintenance-smoke.py --tls
+          python3 tests/auth-smoke.py
+          python3 tests/auth-smoke.py --tls
+
+
+      - name: HTTP-only build and regression tests
+        run: |
+          make nossl
+          python3 tests/linux-smoke.py
+          python3 tests/auth-smoke.py
+
+  windows:
+    name: Windows (UCRT64, HTTP and TLS)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Install MSYS2 UCRT64 toolchain
+        uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            make
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-openssl
+
+      - name: Build Windows HTTP, TLS and CGI
+        shell: msys2 {0}
+        run: |
+          set -e
+          make -f makefile.windows -B http tls cgi-demo cgi-test
+
+      - name: Native Windows regression tests
+        shell: cmd
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          set "PATH=%MSYS2_LOCATION%\ucrt64\bin;%PATH%"
+          python tests\windows-smoke.py || exit /b 1
+          python tests\windows-smoke.py --tls || exit /b 1
+          python tests\windows-cgi-smoke.py || exit /b 1
+          python tests\windows-cgi-smoke.py --tls || exit /b 1
+          python tests\auth-smoke.py || exit /b 1
+          python tests\auth-smoke.py --tls || exit /b 1
+          python tests\windows-upload-smoke.py || exit /b 1
