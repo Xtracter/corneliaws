@@ -1,0 +1,17 @@
+<%@ page import="java.util.*" contentType="text/html; charset=UTF-8" %>
+<%! String title() { return "Hello from Cornelia JSPZ"; } %>
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title><%=title()%></title></head>
+<body>
+<h1><%=title()%></h1>
+<p>Java version: <%=System.getProperty("java.version")%></p>
+<p>Request method: <%=request.getRequestMethod()%></p>
+<%
+    byte[] data = request.getPostData();
+    if (data != null) {
+%>
+<p>POST bytes: <%=data.length%></p>
+<% } %>
+</body>
+</html>

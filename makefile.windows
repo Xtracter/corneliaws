@@ -11,11 +11,12 @@ OPENSSL_LIBS ?= -lssl -lcrypto
 SOURCES = src/webs.c src/base64.c src/conf.c src/misc.c src/platform_win.c src/windows_static.c src/windows_upload.c src/windows_cgi.c src/cgi_response.c src/password.c src/http_auth.c
 HEADERS = $(wildcard include/*.h)
 
-.PHONY: all http tls cgi-demo cgi-test mkpasswd clean
+.PHONY: all http tls cgi-demo cgi-test mkpasswd jspz clean
 all: http cgi-demo mkpasswd
-http: bin/cornelia_d.exe bin/mkpasswd.exe
-tls: bin/cornelia_tls.exe
+http: bin/cornelia_d.exe bin/mkpasswd.exe bin/jspz.exe
+tls: bin/cornelia_tls.exe bin/jspz.exe
 mkpasswd: bin/mkpasswd.exe
+jspz: bin/jspz.exe
 cgi-demo: cgi-bin/hello-win.cgi
 cgi-test: tests/cgi-fixture.cgi
 
@@ -34,5 +35,8 @@ tests/cgi-fixture.cgi: tests/cgi-fixture.c makefile.windows
 bin/mkpasswd.exe: src/mkpasswd.c src/password.c include/password.h makefile.windows
 	$(CC) -std=c99 -D_WIN32_WINNT=0x0601 $(CPPFLAGS) $(CFLAGS) src/mkpasswd.c src/password.c -o $@ $(LDFLAGS) -lbcrypt
 
+bin/jspz.exe: src/jspz_win.c makefile.windows
+	$(CC) -std=c99 -D_WIN32_WINNT=0x0601 -municode $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
+
 clean:
-	rm -f bin/mkpasswd.exe bin/cornelia_d.exe bin/cornelia_tls.exe cgi-bin/hello-win.cgi tests/cgi-fixture.cgi
+	rm -f bin/jspz.exe bin/mkpasswd.exe bin/cornelia_d.exe bin/cornelia_tls.exe cgi-bin/hello-win.cgi tests/cgi-fixture.cgi
