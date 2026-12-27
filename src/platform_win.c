@@ -387,12 +387,49 @@ static int serve_parent(unsigned int port, int tls) {
 }
 
 static void usage_win(void) {
+    printf("\nCornelia Web Server - Windows\n");
+    printf("Copyright (c) CrazedoutSoft / Fredrik Roos\n\n");
+
+#ifdef NO_SSL
+    printf("Usage: cornelia_d.exe [OPTIONS]\n\n");
+#else
+    printf("Usage: cornelia_tls.exe [OPTIONS]\n\n");
+#endif
+
+    printf("Options:\n");
+    printf("  -http          Start HTTP server (default)\n");
+
+#ifndef NO_SSL
+    printf("  -tls           Start HTTPS/TLS server\n");
+    printf("  -tls_p PORT    Specify HTTPS port\n");
+    printf("  -tsl_p PORT    Alias for -tls_p\n");
+#endif
+
+    printf("  -p PORT        Specify HTTP port\n");
+    printf("  -c CONFIG      Specify configuration file\n");
+    printf("  -i             Display server configuration and exit\n");
+    printf("  -d             Enable debug mode\n");
+    printf("  -head          Display HTTP request headers\n");
+    printf("  -h, --help     Display this help message\n");
+
+    printf("\nDefaults:\n");
+    printf("  HTTP port:     8080\n");
+    printf("  HTTPS port:    8443 (TLS build)\n");
+    printf("  Configuration: conf/corny-windows.conf\n");
+    printf("  Bind address:  127.0.0.1\n");
+    printf("\nEnvironment:\n");
+    printf("  CORNELIA_HOME  Cornelia installation directory\n");
+    printf("\nPress Ctrl+C to stop the server.\n\n");
+}
+
+/*
+static void usage_win(void) {
     printf("CorneliaWS Windows (local static and CGI development)\n"
            "cornelia_d.exe [-http|-tls] [-p PORT] [-tsl_p PORT]\n"
            "               [-c CONFIG] [-i] [-d] [--help]\n"
            "Default config: conf/corny-windows.conf; Ctrl+C stops the server.\n");
 }
-
+*/
 static int parse_port(const char *value, unsigned int *port) {
     char *end;
     unsigned long n = strtoul(value, &end, 10);

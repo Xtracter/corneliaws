@@ -3,6 +3,38 @@
 # Cornelia Web Server
 # (c) CrazedoutSoft 2022 - 2025 Fredrik Roos
 
+usage() {
+    echo "Cornelia Web Server - Linux"
+    echo
+    echo "Usage:"
+    echo "  $0 start   [http|ssl|tls|all] [options]"
+    echo "  $0 stop    [http|ssl|tls|all]"
+    echo "  $0 restart [http|ssl|tls|all] [options]"
+    echo "  $0 status  [http|ssl|tls|all]"
+    echo "  $0 -h | --help"
+    echo
+    echo "Default action: status"
+    echo "Default mode:   all"
+    echo
+    echo "CORNELIA_HOME must point to the installation directory."
+    if [[ "${1:-1}" == "0" ]]; then
+    local home="${CORNELIA_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+
+    echo
+    echo "Server command-line options:"
+    CORNELIA_HOME="$home" "$home/bin/cornelia_d" --help
+    exit $?
+fi
+
+exit 1
+}
+
+case "${1:-}" in
+    -h|--help)
+        usage 0
+        ;;
+esac
+
 if [[ -z "${CORNELIA_HOME:-}" ]]; then
     echo "ERROR: CORNELIA_HOME is not defined."
     exit 1
@@ -148,14 +180,14 @@ restart() {
     stop "$mode" && start "$mode" "$@"
 }
 
-usage() {
-    echo "Usage:"
-    echo "  $0 start   [http|ssl|tls|all] [options]"
-    echo "  $0 stop    [http|ssl|tls|all]"
-    echo "  $0 restart [http|ssl|tls|all] [options]"
-    echo "  $0 status  [http|ssl|tls|all]"
-    exit 1
-}
+#usage() {
+#    echo "Usage:"
+#    echo "  $0 start   [http|ssl|tls|all] [options]"
+#    echo "  $0 stop    [http|ssl|tls|all]"
+#    echo "  $0 restart [http|ssl|tls|all] [options]"
+#    echo "  $0 status  [http|ssl|tls|all]"
+#    exit 1
+#}
 
 banner
 
