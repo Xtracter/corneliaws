@@ -160,7 +160,8 @@ framework is introduced.
 | Static content | Yes | Yes |
 | CGI | Existing streaming implementation | Explicitly mapped native/interpreter CGI |
 | Directory listing, virtual hosts, proxy, custom endpoints | Existing Linux implementation | Not implemented |
-| FTP/FTPS and JSPZ tool | Existing Linux implementation | Not implemented |
+| FTP/FTPS | Existing Linux implementation | Not implemented |
+| JSPZ tool | Existing Linux C launcher | Optional native launcher + Java renderer (see JSPZ-WINDOWS.md) |
 | PUT/DELETE | Existing legacy REST implementation | New isolated HTTPS-only store; disabled by default |
 | Listener | Existing Linux behavior | Loopback only |
 

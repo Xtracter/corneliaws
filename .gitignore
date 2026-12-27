@@ -31,3 +31,7 @@
 /cert/*.key
 /cert/*-key.pem
 /cert/*-cert.pem
+
+# Windows JSPZ launcher and local JDK selection
+/bin/jspz.exe
+/conf/jspz-java.path

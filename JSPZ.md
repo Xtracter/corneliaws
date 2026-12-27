@@ -1,3 +1,5 @@
+<p><b>Windows:</b> the optional native JSPZ launcher uses the Java renderer described in <a href="JSPZ-WINDOWS.md">JSPZ-WINDOWS.md</a>. The original Linux engine remains unchanged.</p>
+
 <h2>JSPZ a simple JSP engine</h2>
 
 Cornelia Web Server ships with a simple Java JSP engine.<br/>
