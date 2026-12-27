@@ -37,3 +37,53 @@ jobs:
           python3 tests/auth-smoke.py
           python3 tests/auth-smoke.py --tls
 
+
+      - name: HTTP-only build and regression tests
+        run: |
+          make nossl
+          python3 tests/linux-smoke.py
+          python3 tests/auth-smoke.py
+
+  windows:
+    name: Windows (UCRT64, HTTP and TLS)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Install MSYS2 UCRT64 toolchain
+        uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            make
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-openssl
+
+      - name: Build Windows HTTP, TLS and CGI
+        shell: msys2 {0}
+        run: |
+          set -e
+          make -f makefile.windows -B http tls cgi-demo cgi-test
+
+      - name: Native Windows regression tests
+        shell: cmd
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          set "PATH=%MSYS2_LOCATION%\ucrt64\bin;%PATH%"
+          python tests\windows-smoke.py || exit /b 1
+          python tests\windows-smoke.py --tls || exit /b 1
+          python tests\windows-cgi-smoke.py || exit /b 1
+          python tests\windows-cgi-smoke.py --tls || exit /b 1
+          python tests\auth-smoke.py || exit /b 1
+          python tests\auth-smoke.py --tls || exit /b 1
+          python tests\windows-upload-smoke.py || exit /b 1
