@@ -1,4 +1,5 @@
 # CorneliaWS
+<img src="http://crazedout.com/corneliasws/images/banner.png"/><br/>
 
 A small, lightweight native C99 web server for Linux and Windows.
 Created by Fredrik Roos (CrazedoutSoft, 2022).
