@@ -1,22 +1,53 @@
-# JSPZ on Windows
+# JSPZ — a lightweight JSP-style Java engine
 
-CorneliaWS already runs a small JSPZ engine on Linux: `src/jspz.c` translates
-trusted JSP-style templates into Java and invokes Java through POSIX utilities.
-That implementation uses Unix path separators, a Unix classpath, mkdir and
-shell-based process invocation. It is not a native Windows CGI interpreter.
+JSPZ translates trusted JSP-style templates into Java without a servlet
+container. It is optional; the ordinary C server does not require Java.
 
-This optional Windows port uses a native `bin/jspz.exe` launcher and a
-Java 21 renderer, `jspz/Jspz.java`. The latter runs through the JDK's
-source-file launcher and compiles each trusted page in memory. It does not
-replace Linux's existing JSPZ binary or change Cornelia's CGI server.
+## Linux (original engine)
 
-## Requirements
+The native C launcher uses `java` and `javac` and caches generated classes
+based on modification times. A full JDK is required. Override the tools
+or working directory if needed:
+
+```sh
+export JSPZ_JAVA=my_custom_java
+export JSPZ_JAVAC=my_custom_javac
+export JSPZ_WORKDIR=myworkdir
+bin/jspz myjspz.jspz
+```
+
+The default working directory is ./JSPZWD, where user JARs can be installed.
+The original engine recognizes .jsp and .jspz, with interpreter mappings
+described in [CGI.md](CGI.md).
+
+Supported syntax includes page import and contentType directives,
+expressions, scriptlets and declarations. The original engine includes a
+static import of java.lang.System.*. JSP action tags (such as jsp:useBean)
+are not supported.
+
+```jsp
+<%@ page contentType="text/html" %>
+<html>
+  <body>
+    <%=request.getParameter("name")%>
+  </body>
+</html>
+```
+
+The request object exposes getParameter(String), getContentType(),
+getQueryString(), getRequestMethod(), getContentLength(), and getPostData()
+(returning byte[]).
+
+The Windows implementation uses a separate native launcher and Java 21
+renderer at jspz/Jspz.java, not the Linux shell-based launcher.
+
+## Windows requirements
 
 - 64-bit Windows 10/11, MSYS2 UCRT64 GCC for the native launcher.
 - A full JDK 21 (not just a Java runtime) on the server machine.
 - Cornelia's existing native Windows CGI implementation.
 
-## Build
+## Windows build
 
 In MSYS2 UCRT64, from your repository directory:
 
@@ -97,9 +128,9 @@ From a browser or another CMD window:
     curl.exe --data-binary "Hello" http://127.0.0.1:8080/cgi-bin/jspz-demo.jspz
 
 Use your existing trusted local certificate for HTTPS, as documented in
-WINDOWS.md. Windows remains bound to loopback.
+[WINDOWS.md](WINDOWS.md). Windows remains bound to loopback.
 
-## Test
+## Regression tests
 
 From CMD, with matching OpenSSL DLLs/CLI and the JDK available:
 
@@ -136,9 +167,3 @@ templates. Java code executes as the user's server account; the CGI job
 enforces resource/lifecycle boundaries, not a Java security sandbox.
 Do not enable write access to the CGI directory or JDK selection file for
 untrusted users. The feature is local-development only.
-
-Verification: the portable renderer is tested on Java 21/Linux against a
-fixture with directives, declarations, UTF-8, escapes, raw parameters,
-binary body, malformed Java, and the existing www/test.jspz source. The
-new native discovery and Windows CGI changes require the Windows build
-and HTTP/TLS regression tests.
