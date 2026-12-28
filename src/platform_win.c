@@ -513,10 +513,9 @@ int corny_windows_main(int argc, char **argv) {
     }
     if (serv_conf.v_proxys[0] ||
                          serv_conf.v_hosts[0] || serv_conf.v_files[0] ||
-                         serv_conf.uep[0] ||
-                         !strcmp(serv_conf.allow_dir_listing, "yes")) {
-        fprintf(stderr, "Windows preview supports static files, CGI and an isolated upload store; proxy, virtual routes,\n"
-                        "and directory listing are not supported.\n"
+                         serv_conf.uep[0]) {
+        fprintf(stderr, "Windows supports static files, CGI, optional directory listing and an isolated upload store;\n"
+                        "proxy and virtual routes are not supported.\n"
                         "Use conf/corny-windows.conf.\n");
         free_conf(&serv_conf); return 1;
     }
