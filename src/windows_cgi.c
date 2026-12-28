@@ -5,6 +5,7 @@
  */
 #include "../include/platform_win.h"
 #include "../include/cgi_response.h"
+#include "../include/http_auth.h"
 #include "../include/jspz_win_paths.h"
 #include "../include/misc.h"
 #include <ctype.h>
@@ -80,14 +81,23 @@ invalid:
     return -1;
 }
 
-/* A flat, dedicated CGI directory. Never use extension matching to execute
-   ordinary web-root files. Authentication happens before dispatch. */
+/* Native programs stay in the flat, dedicated CGI directory.
+   Explicitly mapped interpreters may also run scripts in the document root.
+   Authentication and the isolated upload dispatch happen before CGI routing. */
 int corny_win_cgi_route(const http_request *request, const server_conf *conf) {
-    if (!conf->cgi_bin[0] || _stricmp(request->path, CGI_ROUTE) ||
-        !request->file[0] || !mapping(conf, request->file)) return 0;
+    const cgi_exec *entry = mapping(conf, request->file);
+    if (!request->file[0] || !entry) return 0;
     char uri[CGI_PATH_CAP];
-    int n = snprintf(uri, sizeof(uri), "%s%s", CGI_ROUTE, request->file);
-    return n > 0 && (size_t)n < sizeof(uri);
+    int n = snprintf(uri, sizeof(uri), "%s%s", request->path, request->file);
+    if (n <= 0 || (size_t)n >= sizeof(uri)) return 0;
+
+    if (!_stricmp(request->path, CGI_ROUTE)) return conf->cgi_bin[0] != '\0';
+    if (!conf->www_root[0] || corny_auth_prefix(uri, "/cgi-bin") ||
+        corny_auth_prefix(uri, "/uploads")) return 0;
+
+    /* Never execute native binaries from www, even with an alternate mapping. */
+    return strcmp(entry->exec, "[native]") &&
+           _stricmp(entry->ext, ".cgi") && _stricmp(entry->ext, ".exe");
 }
 
 static int final_dos_path(HANDLE h, char *out, DWORD cap) {
@@ -104,66 +114,117 @@ static int final_dos_path(HANDLE h, char *out, DWORD cap) {
 }
 
 typedef struct {
-    HANDLE directory;
+    /* At most one handle per path component, plus the configured root. */
+    HANDLE directories[MAX_PATH / 2 + 1];
+    size_t directory_count;
     HANDLE file;
-    char root[MAX_PATH];
+    char root[MAX_PATH]; /* script's working directory */
     char script[MAX_PATH];
 } cgi_script;
 
 static void close_script(cgi_script *s) {
     if (s->file != INVALID_HANDLE_VALUE) CloseHandle(s->file);
-    if (s->directory != INVALID_HANDLE_VALUE) CloseHandle(s->directory);
+    while (s->directory_count)
+        CloseHandle(s->directories[--s->directory_count]);
 }
 
-/* Pin both handles while the child runs. Reject reparse points, hardlinks,
-   aliases, hidden/system files, nonfiles and anything outside the CGI root. */
+static const char *path_error(void) {
+    DWORD error = GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ?
+        "404 Not Found" : "403 Forbidden";
+}
+
+/* Open each directory itself (not a junction target). Keep handles open
+   without write/delete sharing until CGI exits, so directory components
+   cannot be replaced via ordinary rename or reparse-point operations. */
+static const char *pin_directory(cgi_script *s, const char *path,
+                                 char actual[MAX_PATH]) {
+    if (s->directory_count == sizeof(s->directories)/sizeof(s->directories[0]))
+        return "403 Forbidden";
+    HANDLE h = CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS |
+        FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return path_error();
+    s->directories[s->directory_count++] = h;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(h, &info) ||
+        !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT |
+                                  FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) ||
+        final_dos_path(h, actual, MAX_PATH))
+        return "403 Forbidden";
+    return NULL;
+}
+
+static int append_component(char path[MAX_PATH], const char *component, size_t n) {
+    size_t len = strlen(path);
+    int separator = len && path[len-1] != '\\';
+    if (!n || len + separator + n >= MAX_PATH) return -1;
+    if (separator) path[len++] = '\\';
+    memcpy(path+len, component, n);
+    path[len+n] = '\0';
+    return 0;
+}
+
+/* Only exact, ordinary paths are executable. Pin every directory and the
+   script, reject links/aliases, and recheck authorization on the final URL. */
 static const char *resolve_script(const http_request *request,
                                   const server_conf *conf, cgi_script *s) {
-    s->directory = CreateFileA(conf->cgi_bin, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
-        FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    int dedicated = !_stricmp(request->path, CGI_ROUTE);
+    s->directory_count = 0;
     s->file = INVALID_HANDLE_VALUE;
-    if (s->directory == INVALID_HANDLE_VALUE) {
-        DWORD error = GetLastError();
-        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ?
-            "404 Not Found" : "403 Forbidden";
-    }
-    BY_HANDLE_FILE_INFORMATION root_info;
-    if (!GetFileInformationByHandle(s->directory, &root_info) ||
-        !(root_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
-        final_dos_path(s->directory, s->root, sizeof(s->root)))
-        return "403 Forbidden";
+    const char *error = pin_directory(s,
+        dedicated ? conf->cgi_bin : conf->www_root, s->root);
+    if (error) return error;
 
-    HANDLE doc = CreateFileA(conf->www_root, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    if (doc != INVALID_HANDLE_VALUE) {
-        char doc_path[MAX_PATH];
-        int invalid_doc = final_dos_path(doc, doc_path, sizeof(doc_path));
-        CloseHandle(doc);
-        if (invalid_doc) return "403 Forbidden";
-        size_t doc_len = strlen(doc_path);
-        while (doc_len && doc_path[doc_len-1] == '\\') --doc_len;
-        /* CGI scripts must be outside the static document root. */
-        if (!_strnicmp(s->root, doc_path, doc_len) &&
-            (!s->root[doc_len] || s->root[doc_len] == '\\'))
+    /* Preserve the separate native CGI directory. */
+    if (dedicated) {
+        HANDLE doc = CreateFileA(conf->www_root, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (doc != INVALID_HANDLE_VALUE) {
+            char doc_path[MAX_PATH];
+            int invalid_doc = final_dos_path(doc, doc_path, sizeof(doc_path));
+            CloseHandle(doc);
+            if (invalid_doc) return "403 Forbidden";
+            size_t doc_len = strlen(doc_path);
+            while (doc_len && doc_path[doc_len-1] == '\\') --doc_len;
+            if (!_strnicmp(s->root, doc_path, doc_len) &&
+                (!s->root[doc_len] || s->root[doc_len] == '\\'))
+                return "403 Forbidden";
+        } else {
+            /* Unavailable document roots must not waive the separation check. */
             return "403 Forbidden";
+        }
     }
 
-    size_t len = strlen(s->root);
-    while (len > 3 && s->root[len-1] == '\\') s->root[--len] = '\0';
-    char candidate[MAX_PATH];
-    int n = snprintf(candidate, sizeof(candidate), "%s%s%s", s->root,
-                     s->root[len-1] == '\\' ? "" : "\\", request->file);
-    if (n <= 0 || (size_t)n >= sizeof(candidate)) return "403 Forbidden";
+    size_t root_len = strlen(s->root);
+    while (root_len && s->root[root_len-1] == '\\') --root_len;
+    char candidate[MAX_PATH], actual[MAX_PATH];
+    strcpy(candidate, s->root);
 
+    if (!dedicated) {
+        /* corny_win_parse_target already validated all URI components. */
+        const char *p = request->path + 1;
+        while (*p) {
+            const char *slash = strchr(p, '/');
+            if (!slash || append_component(candidate, p, (size_t)(slash-p)))
+                return "403 Forbidden";
+            error = pin_directory(s, candidate, actual);
+            if (error) return error;
+            if (_stricmp(candidate, actual)) return "403 Forbidden";
+            strcpy(candidate, actual);
+            p = slash + 1;
+        }
+    }
+
+    strcpy(s->root, candidate); /* run from the script's containing directory */
+    if (append_component(candidate, request->file, strlen(request->file)))
+        return "403 Forbidden";
     s->file = CreateFileA(candidate, GENERIC_READ, FILE_SHARE_READ, NULL,
         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    if (s->file == INVALID_HANDLE_VALUE) {
-        DWORD error = GetLastError();
-        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ?
-            "404 Not Found" : "403 Forbidden";
-    }
+    if (s->file == INVALID_HANDLE_VALUE) return path_error();
+
     BY_HANDLE_FILE_INFORMATION info;
     if (GetFileType(s->file) != FILE_TYPE_DISK ||
         !GetFileInformationByHandle(s->file, &info) ||
@@ -172,6 +233,17 @@ static const char *resolve_script(const http_request *request,
                                   FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_REPARSE_POINT)) ||
         final_dos_path(s->file, s->script, sizeof(s->script)) ||
         _stricmp(candidate, s->script)) return "403 Forbidden";
+
+    char resolved[MAX_PATH + sizeof(CGI_ROUTE)];
+    if (s->script[root_len] != '\\') return "403 Forbidden";
+    int n = snprintf(resolved, sizeof(resolved), "%s%s",
+        dedicated ? CGI_ROUTE : "/", s->script + root_len + 1);
+    if (n <= 0 || (size_t)n >= sizeof(resolved)) return "403 Forbidden";
+    for (char *p = resolved; *p; ++p)
+        if (*p == '\\') *p = '/';
+    http_request canonical = {0};
+    if (corny_win_parse_target(resolved, &canonical) ||
+        !corny_auth_canonical(request, conf, resolved)) return "403 Forbidden";
     return NULL;
 }
 
@@ -253,7 +325,7 @@ static char *build_env(const http_request *req, const server_conf *conf,
     cgi_env e = {{0}, 0, 1}; /* extra terminating NUL */
     char *block = NULL;
     char windows[MAX_PATH], temp[MAX_PATH], docroot[MAX_PATH], path[2*MAX_PATH];
-    char content_len[24], port[24], uri[CGI_PATH_CAP], script_name[MAX_PATH+16];
+    char content_len[24], port[24], uri[CGI_PATH_CAP], script_name[CGI_PATH_CAP];
     UINT win_len = GetWindowsDirectoryA(windows, sizeof(windows));
     DWORD temp_len = GetTempPathA(sizeof(temp), temp);
     DWORD doc_len = GetFullPathNameA(conf->www_root, sizeof(docroot), docroot, NULL);
@@ -273,7 +345,7 @@ static char *build_env(const http_request *req, const server_conf *conf,
         local.sin_family != AF_INET ||
         !inet_ntop(AF_INET, &local.sin_addr, local_ip, sizeof(local_ip))) goto done;
     snprintf(port, sizeof(port), "%u", (unsigned int)ntohs(local.sin_port));
-    n = snprintf(script_name, sizeof(script_name), "%s%s", CGI_ROUTE, req->file);
+    n = snprintf(script_name, sizeof(script_name), "%s%s", req->path, req->file);
     if (n < 0 || (size_t)n >= sizeof(script_name)) goto done;
     n = snprintf(uri, sizeof(uri), "%s%s%s", script_name,
                  req->query_string[0] ? "?" : "", req->query_string);
