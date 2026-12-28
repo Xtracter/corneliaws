@@ -501,6 +501,10 @@ int p_ssl_write(void* ssl, const char* buffer, int len){
 	int r = 0;
 	#ifndef NO_SSL
 	r=ssl_write(ssl,buffer,len);
+	#else
+	(void)ssl;
+	(void)buffer;
+	(void)len;
 	#endif
 
   return r;
@@ -511,6 +515,10 @@ int p_ssl_read(void* ssl, char* buffer, int len){
 	int r = 0;
 	#ifndef NO_SSL
 	r=ssl_read(ssl,buffer,len);
+	#else
+	(void)ssl;
+	(void)buffer;
+	(void)len;
 	#endif
 
   return r;

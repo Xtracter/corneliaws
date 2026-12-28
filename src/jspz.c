@@ -80,22 +80,39 @@ void parse_page_content_type(FILE* fd, const char* buffer){
 
 }
 
-void parse_page_globals(FILE* fd, char* buffer){
+void parse_page_globals(FILE* fd){
 
-	char curr[2];
-	char* tmp = (char*)malloc(1024);
-	memset(tmp,0,1024);
-	int n = 0;
-	char prev=0;
-	while((fread(curr,1,1,fd))>0){
-	  if(prev=='%' && curr[0]=='>') break;
-	  tmp[n++]=curr[0];
-	  prev=curr[0];
-	}
-	tmp[n-1]='\0';
-	strcat(globals,tmp);
-	strcat(globals,"\n");
+    /* A globals block is terminated by %>. Do not write past either
+       the temporary block or the accumulated globals buffer. */
+    char tmp[1024];
+    size_t n = 0;
+    int c, prev = 0, closed = 0;
+    while ((c = fgetc(fd)) != EOF) {
+        if (prev == '%' && c == '>') {
+            --n; /* Remove the trailing '%' already read. */
+            closed = 1;
+            break;
+        }
+        if (n == sizeof(tmp) - 1) {
+            fprintf(stderr, "JSPZ global block too large\n");
+            exit(EXIT_FAILURE);
+        }
+        tmp[n++] = (char)c;
+        prev = c;
+    }
+    if (!closed) {
+        fprintf(stderr, "JSPZ unterminated global block\n");
+        exit(EXIT_FAILURE);
+    }
 
+    size_t used = strlen(globals);
+    if (n + 1 >= sizeof(globals) - used) {
+        fprintf(stderr, "JSPZ globals buffer too small\n");
+        exit(EXIT_FAILURE);
+    }
+    memcpy(globals + used, tmp, n);
+    globals[used + n] = '\n';
+    globals[used + n + 1] = '\0';
 }
 
 void parse_page_import(char* buffer){
@@ -163,7 +180,7 @@ void parse_directives(FILE* fd){
 	    }
 	  }
 	  else if(strstr(buffer,"<%!")!=NULL){
-	    parse_page_globals(fd, buffer);
+	    parse_page_globals(fd);
 	  }
 	}
 	fseek(fd,0L,SEEK_SET);
@@ -213,10 +230,6 @@ void clip_file_name(const char* in_file, char* in_file_name, char* in_file_path)
 	free(tmp);
 }
 
-
-void handle_code(FILE* out){
-
-}
 
 char* make_plain(const char* orig, char* dest){
 
@@ -297,23 +310,39 @@ void parse_jspz(FILE* in, FILE* out){
 
 }
 
-void find_jars(const char* workdir, char* cp, int lencp){
+int find_jars(const char* workdir, char* cp, size_t lencp){
 
-  DIR *dp;
-  struct dirent *ep;
-
-  dp=opendir(workdir);
-  if(dp!=NULL){
-   while((ep = readdir(dp))){
-    if(strstr(ep->d_name,".jar")>0 || strstr(ep->d_name,".zip")>0) {
-	strcat(cp,workdir);
-	strcat(cp,"/");
-	strcat(cp,ep->d_name);
-	strcat(cp,":");
+    char *end = memchr(cp, '\0', lencp);
+    if (!end) {
+        fprintf(stderr, "JSPZ invalid classpath buffer\n");
+        return -1;
     }
-   }
-   (void)closedir(dp);
-  }
+    size_t used = (size_t)(end - cp);
+
+    DIR *dp = opendir(workdir);
+    if (dp == NULL) {
+        perror(workdir);
+        return -1;
+    }
+
+    int result = 0;
+    struct dirent *ep;
+    while ((ep = readdir(dp)) != NULL) {
+        if (strstr(ep->d_name, ".jar") != NULL ||
+            strstr(ep->d_name, ".zip") != NULL) {
+            size_t remaining = lencp - used;
+            int n = snprintf(cp + used, remaining, "%s/%s:", workdir, ep->d_name);
+            if (n < 0 || (size_t)n >= remaining) {
+                cp[used] = '\0'; /* Do not leave a partial classpath entry. */
+                fprintf(stderr, "JSPZ classpath buffer too small\n");
+                result = -1;
+                break;
+            }
+            used += (size_t)n;
+        }
+    }
+    closedir(dp);
+    return result;
 }
 
 void read_jspz_include(char* buffer, int len){
@@ -392,7 +421,8 @@ int main(int args, char* argv[]){
 	sprintf(java_file,"%s/%s.java", work_dir, file_name);
 	sprintf(class_file,"%s/%s.class", work_dir, file_name);
 
-	find_jars(&work_dir[0],&classpath[0],1024);
+	if (find_jars(work_dir, classpath, sizeof(classpath)) < 0)
+	    return EXIT_FAILURE;
 
 	if((recompile(in_file,class_file) || frecomp) || !file_exists(java_file)){
 	  if((fd=fopen(in_file,"r"))!=NULL){

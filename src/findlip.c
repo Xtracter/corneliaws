@@ -16,6 +16,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE S
 OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */
 
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <unistd.h>
 #include <string.h>
@@ -25,118 +26,181 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include <netinet/in.h>
 #include <ifaddrs.h>
 #include <fcntl.h>
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
 
-#define SA struct sockaddr
+int open_socket_by_ip(const char *ip, int port);
 
-int open_socket_by_ip(const char* ip, int port);
-
-
+/* Enumerate non-loopback local IPv4 addresses and confirm the local probe. */
 int list_ip(int port) {
+    struct ifaddrs *interfaces = NULL;
+    int found = 0;
+    if (getifaddrs(&interfaces) < 0) {
+        perror("getifaddrs");
+        return -1;
+    }
 
-   struct ifaddrs * ifAddrStruct=NULL;
-    struct ifaddrs * ifa=NULL;
-    void * tmpAddrPtr=NULL;
-
-    getifaddrs(&ifAddrStruct);
-
-    for (ifa = ifAddrStruct; ifa != NULL; ifa = ifa->ifa_next) {
-        if (!ifa->ifa_addr) {
+    for (struct ifaddrs *ifa = interfaces; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET)
             continue;
-        }
-        if (ifa->ifa_addr->sa_family == AF_INET) {
-            tmpAddrPtr=&((struct sockaddr_in *)ifa->ifa_addr)->sin_addr;
-            char addressBuffer[INET_ADDRSTRLEN];
-            inet_ntop(AF_INET, tmpAddrPtr, addressBuffer, INET_ADDRSTRLEN);
-	    if(strcmp(&addressBuffer[0],"127.0.0.1")==0) continue;
-	    if(open_socket_by_ip(&addressBuffer[0], port)>-1){
-	      printf("%s is local\n", &addressBuffer[0]);
-	    }
-
+        const struct sockaddr_in *address =
+            (const struct sockaddr_in *)ifa->ifa_addr;
+        char ip[INET_ADDRSTRLEN];
+        if (!inet_ntop(AF_INET, &address->sin_addr, ip, sizeof(ip)) ||
+            strcmp(ip, "127.0.0.1") == 0)
+            continue;
+        int client = open_socket_by_ip(ip, port);
+        if (client >= 0) {
+            printf("%s is local\n", ip);
+            ++found;
+            close(client);
         }
     }
-    if (ifAddrStruct!=NULL) freeifaddrs(ifAddrStruct);
-    return 0;
+    freeifaddrs(interfaces);
+    return found;
 }
 
-int create_socket(int port){
-
-    int s;
-    struct sockaddr_in addr;
-    unsigned int len = sizeof(addr);
-    struct sockaddr_in* pV4Addr;
-    struct sockaddr_in cli;
-    struct in_addr ipAddr;
-
+static int open_listener(int port) {
+    struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
 
-    s = socket(AF_INET, SOCK_STREAM, 0);
+    int s = socket(AF_INET, SOCK_STREAM, 0);
     if (s < 0) {
         perror("Unable to create socket");
-        exit(EXIT_FAILURE);
+        return -1;
     }
-
-    if (bind(s, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+    if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         perror("Unable to bind");
-        exit(EXIT_FAILURE);
+        close(s);
+        return -1;
     }
-
-    if (listen(s, 1) < 0) {
+    if (listen(s, SOMAXCONN) < 0) {
         perror("Unable to listen");
-        exit(EXIT_FAILURE);
+        close(s);
+        return -1;
     }
-
-    printf("accepting\n");
-    char cip[20];
-     int client = accept(s, (struct sockaddr*)&cli, &len);
-            memset(&cip[0],0,16);
-            pV4Addr = (struct sockaddr_in*)&cli;
-            ipAddr = pV4Addr->sin_addr;
-            inet_ntop(AF_INET, &ipAddr, &cip[0], INET_ADDRSTRLEN );
-     	    printf("%s\n", &cip[0]);
-
     return s;
 }
 
-int open_socket_by_ip(const char* ip, int port){
+static int accept_peer(int s) {
+    struct sockaddr_in cli = {0};
+    socklen_t len = sizeof(cli);
+    int client;
 
-        int sockfd;
-        struct sockaddr_in servaddr, cli;
+    printf("accepting\n");
+    do {
+        client = accept(s, (struct sockaddr *)&cli, &len);
+    } while (client < 0 && errno == EINTR);
 
-        sockfd = socket(AF_INET, SOCK_STREAM, 0);
-        if(sockfd == -1){
-         return -1;
-        }
+    if (client < 0) {
+        perror("Unable to accept");
+        return -1;
+    }
 
-        bzero(&servaddr, sizeof(servaddr));
-        servaddr.sin_family = AF_INET;
-        servaddr.sin_addr.s_addr = inet_addr(ip);
-        servaddr.sin_port = htons(port);
-
-	fcntl(sockfd, F_SETFL, O_NONBLOCK);
-        if(connect(sockfd, (SA*)&servaddr,sizeof(servaddr))>-1){
-         return sockfd;
-        }else{
-         return -1;
-        }
-
+    char cip[INET_ADDRSTRLEN];
+    int result = 0;
+    if (inet_ntop(AF_INET, &cli.sin_addr, cip, sizeof(cip))) {
+        printf("%s\n", cip);
+    } else {
+        perror("inet_ntop");
+        result = -1;
+    }
+    close(client);
+    return result;
 }
 
-int get_remote_ip(){
-
-
+/* Retain the original standalone listener helper and its return contract. */
+int create_socket(int port) {
+    int s = open_listener(port);
+    if (s >= 0 && accept_peer(s) < 0) {
+        close(s);
+        return -1;
+    }
+    return s;
 }
 
-int main(int args, char* argv[]){
+int open_socket_by_ip(const char *ip, int port) {
+    struct sockaddr_in servaddr = {0};
+    servaddr.sin_family = AF_INET;
+    servaddr.sin_port = htons(port);
+    if (inet_pton(AF_INET, ip, &servaddr.sin_addr) != 1)
+        return -1;
 
-	int pid=fork();
-	if(pid==0)
-	create_socket(8821);
-	else
-	list_ip(8821);
+    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (sockfd < 0)
+        return -1;
+    int flags = fcntl(sockfd, F_GETFL);
+    if (flags < 0 || fcntl(sockfd, F_SETFL, flags | O_NONBLOCK) < 0)
+        goto failed;
 
- return 0;
+    if (connect(sockfd, (struct sockaddr *)&servaddr, sizeof(servaddr)) == 0)
+        return sockfd;
+
+    /* A nonblocking connect normally reports EINPROGRESS, not success.
+       Wait briefly for completion and check the socket error explicitly. */
+    if (errno == EINPROGRESS) {
+        struct pollfd pfd = {sockfd, POLLOUT, 0};
+        int ready;
+        do {
+            ready = poll(&pfd, 1, 1000);
+        } while (ready < 0 && errno == EINTR);
+
+        int error = 0;
+        socklen_t len = sizeof(error);
+        if (ready > 0 &&
+            getsockopt(sockfd, SOL_SOCKET, SO_ERROR, &error, &len) == 0 &&
+            error == 0)
+            return sockfd;
+    }
+
+failed:
+    close(sockfd);
+    return -1;
 }
 
+int get_remote_ip(void) {
+    /* Not implemented by this utility. Do not return an undefined value. */
+    return -1;
+}
 
+int main(void) {
+    /* Listen before forking, so the parent cannot probe too early. */
+    const int port = 8821;
+    int listener = open_listener(port);
+    if (listener < 0)
+        return EXIT_FAILURE;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork");
+        close(listener);
+        return EXIT_FAILURE;
+    }
+    if (pid == 0) {
+        int result = accept_peer(listener);
+        close(listener);
+        return result == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+
+    int found = list_ip(port);
+    close(listener);
+
+    /* With no successful probes, the child may still be blocked in accept. */
+    if (found <= 0)
+        (void)kill(pid, SIGTERM);
+
+    int status;
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+
+    if (found < 0 || waited < 0 ||
+        (found > 0 && (!WIFEXITED(status) || WEXITSTATUS(status) != 0)))
+        return EXIT_FAILURE;
+    return EXIT_SUCCESS;
+}
