@@ -17,6 +17,8 @@ import subprocess
 import tempfile
 import time
 
+from windows_fixture_config import windows_fixture_config
+
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--tls", action="store_true")
@@ -32,9 +34,6 @@ with tempfile.TemporaryDirectory(prefix="CorneliaCGI-") as directory:
     home = Path(directory)
     for folder in ("conf", "log", "www", "cgi-bin", "cert"):
         (home / folder).mkdir()
-    (home / "conf/corny-windows.conf").write_bytes(
-        (ROOT / "conf/corny-windows.conf").read_bytes()
-    )
     (home / "www/index.html").write_bytes(b"STATIC\n")
     (home / "www/source.php").write_bytes(b"<?php /* never serve */ ?>")
     shutil.copyfile(fixture, home / "cgi-bin/fixture.cgi")
@@ -52,14 +51,30 @@ with tempfile.TemporaryDirectory(prefix="CorneliaCGI-") as directory:
     # Python executable runs the script and uses the same CGI environment.
     interpreter = Path(os.path.abspath(sys.executable))
     conf = home / "conf/corny-windows.conf"
-    text = conf.read_text()
-    text = text.replace(".exe=[native]", f".exe=[native]\n.py={interpreter.as_posix()}")
-    conf.write_text(text)
+    # Only the native executables and the test runner's Python are mapped.
+    # In particular, PHP is deliberately unmapped for /source.php below.
+    conf.write_text(windows_fixture_config(
+        ".cgi=[native]", ".exe=[native]", f".py={interpreter.as_posix()}"
+    ), encoding="utf-8")
     (home / "cgi-bin/interpreter.py").write_text(
         "import os,sys\n"
         "sys.stdout.buffer.write(b'Content-Type: text/plain\\r\\n\\r\\n')\n"
         "sys.stdout.buffer.write(os.environ.get('QUERY_STRING','').encode())\n"
     )
+    # Exercise interpreter routing under www without installing PHP in CI.
+    (home / "www/sub").mkdir()
+    web_script = (
+        "import os,sys\n"
+        "out = sys.stdout.buffer\n"
+        "out.write(b'Content-Type: application/octet-stream\\r\\n\\r\\n')\n"
+        "for key in ('SCRIPT_NAME', 'REQUEST_URI', 'REQUEST_METHOD', 'QUERY_STRING'):\n"
+        "    out.write(os.environ[key].encode('ascii') + b'\\n')\n"
+        "out.write(sys.stdin.buffer.read())\n"
+    )
+    (home / "www/interpreter.py").write_text(web_script, encoding="ascii")
+    (home / "www/sub/interpreter.py").write_text(web_script, encoding="ascii")
+    (home / "outside.py").write_text(web_script, encoding="ascii")
+    os.link(home / "outside.py", home / "www/linked.py")
     env = dict(os.environ, CORNELIA_HOME=str(home), CORNY_TEST_SECRET="must-not-leak")
     if args.tls:
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
@@ -128,6 +143,19 @@ with tempfile.TemporaryDirectory(prefix="CorneliaCGI-") as directory:
 
         # Explicit interpreter execution (no cmd.exe, no shell expansion).
         check("GET", "/cgi-bin/interpreter.py?hello=%26", 200, b"hello=%26")
+        # Web-root scripts, nested paths and binary POST use the same CGI
+        # framing and environment; native executables stay in /cgi-bin.
+        for script in ("/interpreter.py", "/sub/interpreter.py"):
+            target = script + "?hello=%26"
+            prefix = script.encode("ascii") + b"\n" + target.encode("ascii") + b"\n"
+            check("GET", target, 200, prefix + b"GET\nhello=%26\n")
+            binary_in = b"\x00test\r\n\xff"
+            check("POST", target, 200, prefix + b"POST\nhello=%26\n" + binary_in,
+                  body=binary_in, headers={"Content-Type": "application/octet-stream"})
+            check("HEAD", target, 200, b"")
+            check("OPTIONS", target, 204, b"")
+        check("GET", "/linked.py", 403)
+        check("GET", "/sub/missing.py", 404)
         payload = (bytes(range(256)) * 3000)  # 768 KiB, including NUL and Ctrl-Z
         check("POST", cgi+"echo", 200, payload, body=payload,
               headers={"Content-Type": "application/octet-stream"})

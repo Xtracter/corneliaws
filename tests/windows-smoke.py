@@ -14,6 +14,8 @@ import subprocess
 import tempfile
 import time
 
+from windows_fixture_config import windows_fixture_config
+
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--tls", action="store_true")
@@ -25,8 +27,10 @@ with tempfile.TemporaryDirectory(prefix="CorneliaSmoke-") as directory:
     home = Path(directory)
     for folder in ("conf", "log", "www", "www/admin", "www/rest", "www/sub", "cert"):
         (home / folder).mkdir()
-    (home / "conf/corny-windows.conf").write_bytes(
-        (ROOT / "conf/corny-windows.conf").read_bytes()
+    # Deliberately leave PHP (and other interpreters) unmapped: static
+    # serving must reject script source rather than expose it or execute it.
+    (home / "conf/corny-windows.conf").write_text(
+        windows_fixture_config(), encoding="utf-8"
     )
     (home / "www/index.html").write_bytes(b"Hello Cornelia!\n")
     (home / "www/data.json").write_bytes(b'{"hello":"world"}')
