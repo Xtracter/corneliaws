@@ -86,11 +86,44 @@ Authentication happens before Windows CGI body acceptance or 100 Continue.
 
 Realm names: 1–63 ASCII letters, numbers, underscores, dots or hyphens.
 Use literal absolute URL paths (no dot traversal or percent encoding).
-Password file names must be safe simple names ending .passwd, located under
-conf (not www). No inline credentials, path traversal or absolute password
-file paths. A malformed realm section rejects configuration. Linux config
-reload retains the previous config on error. Keep local site, CGI, config,
-password files and parent directories writable only by trusted admins.
+
+### Password file locations
+
+Use either a traditional filename or an explicit installation-relative path.
+Both Linux and Windows understand both slash styles (forward slashes are
+recommended for portable configuration).
+
+| Value of `auth.<realm>.users` | File beneath `CORNELIA_HOME` |
+| --- | --- |
+| `admin.passwd` | `conf/admin.passwd` (legacy behavior) |
+| `conf/admin.passwd` | `conf/admin.passwd` |
+| `security/team/admin.passwd` | `security/team/admin.passwd` |
+| `security\team\admin.passwd` | `security/team/admin.passwd` |
+| `./admin.passwd` | `admin.passwd` in the installation root |
+
+There is no fallback search. Use the explicit `./` prefix to select a
+file directly in the home root rather than in `conf/`. Paths have a maximum of 127 ASCII
+characters and must end in lowercase `.passwd`. Components may use letters,
+digits, underscores, hyphens and dots, but may not start or end with a dot.
+Absolute, drive-relative and UNC paths, empty components, traversal (`..`),
+internal `.` components, Windows device names and alternate streams are
+rejected at configuration time. A malformed realm section rejects
+configuration; Linux config reload retains the previous config on error.
+
+Password files must be ordinary, single-link files. Symbolic links and
+Windows reparse points (including junctions) below the home root are refused,
+including links pointing inside the installation. Missing, inaccessible or
+unsafe files fail closed with 401. The verifier reads from the checked open
+file without reopening its pathname. On Linux, directory-relative opens
+reject symlinks; Windows pins directories during lookup and checks the
+opened path. No new runtime dependencies are required.
+
+**Keep passwords outside all web, CGI, alias and upload roots.** The home
+boundary is not a guarantee of confidentiality for files placed in a
+servable or writable directory. Keep the installation root, its ancestors,
+credential files and their parent directories under trusted administrator
+control; arbitrary concurrent local filesystem mutation is not a supported
+security boundary. Do not use inline credentials.
 
 For authenticated CGI, the server provides REMOTE_USER and AUTH_TYPE=Basic.
 Authorization and Proxy-Authorization are not forwarded into CGI or Linux
@@ -114,9 +147,7 @@ Format: `username:pbkdf2-sha256$600000$<32 hex salt>$<64 hex derived key>`.
 - The verifier uses a fixed work factor and a comparison with no early exit.
   This implementation does not provide rate-limiting or account lockout. Stay local.
 
-Windows build (MSYS2 UCRT64 or MinGW-w64 cross compiler):
-`make -f makefile.windows http tls cgi-demo cgi-test mkpasswd`.
-Linux builds: `make webs misc` (TLS) or `make nossl` (HTTP).
+Both platforms: `make all cgi-test` (HTTP and TLS), or `make http cgi-test` (HTTP only).
 
 Linux migration: the new mkpasswd CLI also creates records for conf/ftp.passwd.
 Use the same interactive procedure, replacing the old file only on success:
@@ -142,7 +173,11 @@ Run `auth-smoke.py` over HTTP and TLS as described in the
 The suite checks password generation, random salts, challenges, invalid
 credentials, HEAD, duplicate headers, realm boundaries and overlaps,
 aliases, keep-alive, CGI username, binary POST and rejection of missing,
-legacy or malformed files. Symlink tests may skip without permission.
+legacy or malformed files. It also checks both relative path styles, explicit
+root paths, traversal and Windows device/stream rejection, outside file
+symlinks, directory symlinks/junctions, hardlinks and nonregular files.
+Windows file symlink tests may skip without permission; the junction test
+must pass.
 
 Check that password files and private keys are untracked. If any were
 previously tracked, back up and rotate the credentials/keys, then use

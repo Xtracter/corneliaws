@@ -274,14 +274,14 @@ static int read_server_conf(FILE* fd, server_conf* serv){
 static int read_auth_conf(FILE* fd, server_conf *serv){
     char line[1024];
     int count = 0, listed = 0, closed = 0;
-    if (serv->auth[0]) goto invalid;
+    if (serv->auth[0]) {printf("1\n"); goto invalid;}
     while (fgets(line, sizeof(line), fd)) {
-        if (!strchr(line, '\n') && !feof(fd)) goto invalid;
+        if (!strchr(line, '\n') && !feof(fd)) {printf("2\n"); goto invalid;};
         clip(line);
         if (!strcmp(line, AUTH_CONF)) { closed = 1; break; }
         if (!line[0] || line[0] == '#') continue;
         if (!strncmp(line, "auth.realms=", 12)) {
-            if (listed++) goto invalid;
+            if (listed++) {printf("3\n"); goto invalid;}
             char *name = line+12;
             if (!*name) continue;
             for (;;) {
@@ -289,9 +289,9 @@ static int read_auth_conf(FILE* fd, server_conf *serv){
                 if (comma) *comma = 0;
                 if (!corny_username_valid(name) || count >= MAX_AUTH_REALMS-1) goto invalid;
                 for (int i = 0; i < count; ++i)
-                    if (!strcmp(serv->auth[i]->realm, name)) goto invalid;
+                    if (!strcmp(serv->auth[i]->realm, name)) {printf("4\n"); goto invalid;}
                 auth_conf *realm = calloc(1, sizeof(*realm));
-                if (!realm) goto invalid;
+                if (!realm) {printf("5\n"); goto invalid;}
                 strcpy(realm->realm, name);
                 serv->auth[count++] = realm;
                 if (!comma) break;
@@ -306,10 +306,10 @@ static int read_auth_conf(FILE* fd, server_conf *serv){
                 if (!strncmp(line, key, strlen(key))) {
                     char *path = line+strlen(key);
                     if (realm->path[0] || strlen(path) >= sizeof(realm->path) ||
-                        !corny_auth_path_valid(path)) goto invalid;
+                        !corny_auth_path_valid(path)) {printf("6\n"); goto invalid;}
                     #ifdef _WIN32
                     http_request test = {0};
-                    if (corny_win_parse_target(path, &test)) goto invalid;
+                    if (corny_win_parse_target(path, &test)) {printf("7\n"); goto invalid;}
 #endif
                     strcpy(realm->path, path);
                     size_t n = strlen(realm->path);
@@ -319,7 +319,7 @@ static int read_auth_conf(FILE* fd, server_conf *serv){
                 snprintf(key, sizeof(key), "auth.%s.users=", realm->realm);
                 if (!strncmp(line, key, strlen(key))) {
                     const char *file = line+strlen(key);
-                    if (realm->password_file[0] || !corny_auth_file_valid(file)) goto invalid;
+                    if (realm->password_file[0] || !corny_auth_file_valid(file)) {printf("8\n"); goto invalid;}
                     strcpy(realm->password_file, file);
                     found = 1; break;
                 }
@@ -337,7 +337,7 @@ static int read_auth_conf(FILE* fd, server_conf *serv){
     }
     return 0;
 invalid:
-    fprintf(stderr, "Invalid authentication configuration. Use named realms, absolute URL paths and .passwd files.\n");
+    fprintf(stderr, "Invalid authentication configuration. Use named realms, absolute URL paths and safe relative .passwd paths (no traversal).\n");
     return -1;
 }
 

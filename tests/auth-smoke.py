@@ -1,6 +1,6 @@
 """Cross-platform authentication integration test. Windows: py -3 tests/auth-smoke.py [--tls]
 Linux: python3 tests/auth-smoke.py [--tls]. Uses only temporary credentials and site.
-Linux build: make webs misc; gcc -std=c99 tests/cgi-fixture.c -o tests/cgi-fixture.cgi
+Build: make all cgi-test
 """
 import argparse
 import base64
@@ -26,7 +26,7 @@ env = dict(os.environ)
 if not windows:
     env["LD_LIBRARY_PATH"] = str(root / "openssl") + ":" + str(root / "libz") + ":" + env.get("LD_LIBRARY_PATH", "")
 mkpasswd = root / "bin" / ("mkpasswd.exe" if windows else "mkpasswd")
-exe = root / "bin" / (("cornelia_tls.exe" if args.tls else "cornelia_d.exe") if windows else "cornelia_d")
+exe = root / "bin" / (("cornelia_tls" if args.tls else "cornelia_d") + (".exe" if windows else ""))
 fixture = root / "tests/cgi-fixture.cgi"
 def record():
     data = subprocess.check_output([str(mkpasswd), "--stdin", "alice"],
@@ -47,10 +47,13 @@ print("PASS: mkpasswd, independent PBKDF2 vector, random salt, short password re
 def auth(user=b"alice", pw=password):
     return "Basic " + base64.b64encode(user+b":"+pw).decode()
 
-with tempfile.TemporaryDirectory(prefix="CorneliaAuth-") as directory:
+with tempfile.TemporaryDirectory(prefix="CorneliaAuth-") as directory, \
+     tempfile.TemporaryDirectory(prefix="CorneliaAuthOutside-") as outside_directory:
     home = Path(directory)
+    outside = Path(outside_directory)
+    (outside/"nested.passwd").write_bytes(entry2)
     for folder in ("conf", "log", "www", "www/admin", "www/admin/nested", "www/administer",
-                   "www/private", "cgi-bin", "cert"):
+                   "www/private", "cgi-bin", "cert", "security", "security/team"):
         (home / folder).mkdir()
     for path in ("www/index.html", "www/admin/index.html", "www/admin/nested/index.html",
                  "www/administer/index.html", "www/private/index.html"):
@@ -71,15 +74,20 @@ with tempfile.TemporaryDirectory(prefix="CorneliaAuth-") as directory:
         "server.cgi-bin="+("cgi-bin" if windows else "/../cgi-bin/")+"\n[server_conf]\n"
         "[auth_conf]\nauth.realms=admin,nested,cgi,private\n"
         "auth.admin.path=/admin\nauth.admin.users=admin.passwd\n"
-        "auth.nested.path=/admin/nested\nauth.nested.users=nested.passwd\n"
-        "auth.cgi.path=/cgi-bin/protected.cgi\nauth.cgi.users=admin.passwd\n"
-        "auth.private.path=/private\nauth.private.users=admin.passwd\n[auth_conf]\n"
+        "auth.nested.path=/admin/nested\nauth.nested.users=security\\team/nested.passwd\n"
+        "auth.cgi.path=/cgi-bin/protected.cgi\nauth.cgi.users=conf/admin.passwd\n"
+        "auth.private.path=/private\nauth.private.users=./root.passwd\n[auth_conf]\n"
         "[cgi_exec_conf]\n.cgi="+("[native]" if windows else "[shell]")+"\n[cgi_exec_conf]\n"
         "[content_type_conf]\n.html=text/html\n[content_type_conf]\n"
     )
     credentials = home/"conf/admin.passwd"
     credentials.write_bytes(entry)
-    (home/"conf/nested.passwd").write_bytes(entry2)
+    # Legacy basename looks only in conf, not in the home root.
+    (home/"admin.passwd").write_bytes(entry)
+    (home/"root.passwd").write_bytes(entry)
+    nested_dir = home/"security/team"
+    nested_credentials = nested_dir/"nested.passwd"
+    nested_credentials.write_bytes(entry2)
     try:
         os.symlink(home/"www/admin/index.html", home/"www/alias.html")
         alias = True
@@ -145,12 +153,15 @@ with tempfile.TemporaryDirectory(prefix="CorneliaAuth-") as directory:
         check("/admin/index.html", 200, auth(), method="HEAD")
         check("/admin/nested/", 401, realm="nested")
         check("/admin/nested/", 200, auth())
+        check("/private/", 401, realm="private")
         if windows:
             check("/rest/", 403)  # Built-in reserved root without configured realm
             check("/ADMIN/index.html", 401, realm="admin")
             check("/ADMIN/index.html", 200, auth())
         if alias: check("/alias.html", 403)
         check("/hardlink.html", 403)
+        (home/"www/hardlink.html").unlink()
+        check("/private/", 200, auth())
         # A rejected target must return its complete, framed response even
         # on Windows TCP, rather than resetting with unread header bytes.
         data, headers = check("/admin/../index.html", 400)
@@ -211,6 +222,48 @@ with tempfile.TemporaryDirectory(prefix="CorneliaAuth-") as directory:
             check("/admin/", 401, auth(), realm="admin")
         credentials.write_bytes(entry)
         check("/admin/", 200, auth())
+
+        # An outside file containing valid credentials must never authenticate.
+        # Test both a file link and an intermediate directory link.
+        nested_credentials.unlink()
+        try:
+            os.symlink(outside/"nested.passwd", nested_credentials)
+        except OSError:
+            if not windows: raise
+            print("Password file symlink test skipped (no permission).")
+        else:
+            check("/admin/nested/", 401, auth(), realm="nested")
+            nested_credentials.unlink()
+        os.link(outside/"nested.passwd", nested_credentials)
+        check("/admin/nested/", 401, auth(), realm="nested")
+        nested_credentials.unlink()
+        if not windows:
+            os.mkfifo(nested_credentials)
+            check("/admin/nested/", 401, auth(), realm="nested")
+            nested_credentials.unlink()
+        nested_credentials.mkdir()
+        check("/admin/nested/", 401, auth(), realm="nested")
+        nested_credentials.rmdir()
+        nested_dir.rmdir()
+        if windows:
+            # Junctions do not need Windows Developer Mode. Do not silently skip.
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J",
+                            str(nested_dir), str(outside)], check=True,
+                           stdout=subprocess.DEVNULL)
+            try:
+                check("/admin/nested/", 401, auth(), realm="nested")
+            finally:
+                os.rmdir(nested_dir)  # Remove only the junction.
+        else:
+            os.symlink(outside, nested_dir, target_is_directory=True)
+            try:
+                check("/admin/nested/", 401, auth(), realm="nested")
+            finally:
+                nested_dir.unlink()
+        nested_dir.mkdir()
+        nested_credentials.write_bytes(entry2)
+        check("/admin/nested/", 200, auth())
+        print("PASS: explicit relative paths, legacy conf lookup, root path, linked/nonregular files rejected")
         print("PASS: auth challenges, valid/invalid credentials, path boundaries, aliases,"
               " realm isolation, keep-alive, duplicate headers, missing/legacy/malformed files")
     finally:
@@ -221,3 +274,22 @@ with tempfile.TemporaryDirectory(prefix="CorneliaAuth-") as directory:
                 proc.kill()
                 proc.wait()
                 raise
+
+    # Configuration errors must fail at startup, rather than silently dropping
+    # a realm or binding to a different file.
+    original = config.read_text()
+    for unsafe in ("../admin.passwd", r"..\admin.passwd", "conf/../admin.passwd",
+                   r"conf\..\admin.passwd", "/admin.passwd", r"\admin.passwd",
+                   r"C:\admin.passwd", "C:admin.passwd", r"\\host\share\admin.passwd",
+                   "conf//admin.passwd", "conf/./admin.passwd", "conf./admin.passwd",
+                   "conf/NUL.passwd", "conf/COM1/admin.passwd", "conf/admin.txt",
+                   "conf/admin.passwd:stream", "conf/.passwd", "conf/a b.passwd",
+                   "a"*121+".passwd"):
+        config.write_text(original.replace("auth.admin.users=admin.passwd",
+                                           "auth.admin.users="+unsafe))
+        run = subprocess.run(command, cwd=home, env=dict(env, CORNELIA_HOME=str(home)),
+                             capture_output=True, timeout=15)
+        assert run.returncode != 0 and b"Invalid authentication configuration" in run.stderr, (
+            unsafe, run.returncode, run.stderr)
+    config.write_text(original)
+    print("PASS: unsafe password paths rejected at configuration time")

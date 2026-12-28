@@ -22,7 +22,9 @@ usage() {
 
     echo
     echo "Server command-line options:"
-    CORNELIA_HOME="$home" "$home/bin/cornelia_d" --help
+    local binary="$home/bin/cornelia_d"
+    [[ -x "$home/bin/cornelia_tls" ]] && binary="$home/bin/cornelia_tls"
+    CORNELIA_HOME="$home" "$binary" --help
     exit $?
 fi
 
@@ -40,7 +42,13 @@ if [[ -z "${CORNELIA_HOME:-}" ]]; then
     exit 1
 fi
 
-BIN="$CORNELIA_HOME/bin/cornelia_d"
+HTTP_BIN="$CORNELIA_HOME/bin/cornelia_d"
+TLS_BIN="$CORNELIA_HOME/bin/cornelia_tls"
+
+# The TLS-enabled Linux binary can also serve HTTP (e.g. HTTPS upstream proxy).
+if [[ "${CORNELIA_HTTP_USE_TLS:-0}" == 1 ]]; then
+    HTTP_BIN="$TLS_BIN"
+fi
 CONF="$CORNELIA_HOME/conf/corny.conf"
 LOG="$CORNELIA_HOME/log"
 RUN="$CORNELIA_HOME/run"
@@ -66,9 +74,12 @@ is_running() {
 
     [[ "$pid" =~ ^[0-9]+$ ]] || return 1
 
-    kill -0 "$pid" 2>/dev/null &&
-        [[ "$(readlink -f "/proc/$pid/exe")" == \
-           "$(readlink -f "$BIN")" ]]
+    local executable
+    kill -0 "$pid" 2>/dev/null || return 1
+    executable="$(readlink -f "/proc/$pid/exe")" || return 1
+    # Match either binary, including a running pre-migration installation.
+    [[ "$executable" == "$(readlink -f "$CORNELIA_HOME/bin/cornelia_d")" ||
+       "$executable" == "$(readlink -f "$TLS_BIN")" ]]
 }
 
 start() {
@@ -77,14 +88,20 @@ start() {
 
     local pidfile="$RUN/cornelia-$mode.pid"
     local args=()
+    local binary
+    case "$mode" in
+        http) binary="$HTTP_BIN" ;;
+        ssl|tls) binary="$TLS_BIN" ;;
+        *) return 1 ;;
+    esac
 
     if is_running "$mode"; then
         echo "Cornelia $mode is already running."
         return 0
     fi
 
-    if [[ ! -x "$BIN" ]]; then
-        echo "ERROR: Cannot execute $BIN"
+    if [[ ! -x "$binary" ]]; then
+        echo "ERROR: Cannot execute $binary. Build with make http or make tls."
         return 1
     fi
 
@@ -95,7 +112,7 @@ start() {
 
     case "$mode" in
         http) args=(-http) ;;
-        ssl)  args=(-ssl) ;;
+        ssl)  args=("-ssl (Deprecated)") ;;
         tls)  args=(-tls) ;;
         *)
             echo "Invalid server mode: $mode"
@@ -105,7 +122,7 @@ start() {
 
     echo "Starting Cornelia $mode..."
 
-    nohup "$BIN" "${args[@]}" "$@" -c "$CONF" \
+    nohup "$binary" "${args[@]}" "$@" -c "$CONF" \
         >> "$LOG/$mode.log" \
         2>> "$LOG/$mode-error.log" \
         < /dev/null &

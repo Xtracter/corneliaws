@@ -149,10 +149,11 @@ server.tls.keycrt={key}
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tls", action="store_true", help="Test HTTPS instead of HTTP")
-    parser.add_argument("--binary", type=Path, default=ROOT / "bin/cornelia_d")
+    parser.add_argument("--binary", type=Path, default=None)
     args = parser.parse_args()
+    binary = args.binary or ROOT / "bin" / ("cornelia_tls" if args.tls else "cornelia_d")
     for listing in (False, True):
-        test(args.binary.resolve(), args.tls, listing)
+        test(binary.resolve(), args.tls, listing)
 
 
 if __name__ == "__main__":

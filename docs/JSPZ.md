@@ -43,15 +43,19 @@ renderer at jspz/Jspz.java, not the Linux shell-based launcher.
 
 ## Windows requirements
 
-- 64-bit Windows 10/11, MSYS2 UCRT64 GCC for the native launcher.
+- 64-bit Windows 10/11, MinGW-w64 GCC for the native launcher (MSYS2 optional).
 - A full JDK 21 (not just a Java runtime) on the server machine.
 - Cornelia's existing native Windows CGI implementation.
 
 ## Windows build
 
-In MSYS2 UCRT64, from your repository directory:
+From your repository directory:
 
-    make -f makefile.windows jspz
+    make jspz
+
+Or, in native Windows CMD without Make:
+
+    build.cmd jspz
 
 The normal Windows `http` and `tls` build targets also compile the launcher.
 No JDK is required to build the C server itself.

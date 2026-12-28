@@ -5,6 +5,7 @@
 
 # Linux build artifacts
 /bin/cornelia_d
+/bin/cornelia_tls
 /bin/findip
 /bin/ftp_cornelia
 /bin/jspz
@@ -22,11 +23,12 @@
 # Test artifacts
 /tests/cgi-fixture.cgi
 /tests/cgi-response-test
+/tests/cgi-response-test.exe
 /tests/__pycache__/
 
 # Local passwords and TLS keys; ignoring does not untrack existing files
-/conf/*.passwd
-/conf/*.passwd.*
+*.passwd
+*.passwd.*
 /cert/.passwd
 /cert/*.key
 /cert/*-key.pem

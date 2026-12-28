@@ -65,8 +65,7 @@ def main():
             pass
         print("SKIP: non-loopback HTTP auth check; supply --address on a LAN host")
     binary = ROOT / "bin" / (
-        ("cornelia_tls.exe" if args.tls else "cornelia_d.exe")
-        if WINDOWS else "cornelia_d"
+        ("cornelia_tls" if args.tls else "cornelia_d") + (".exe" if WINDOWS else "")
     )
     if not binary.is_file():
         raise SystemExit("Build the corresponding server binary first")

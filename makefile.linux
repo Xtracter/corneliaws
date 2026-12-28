@@ -1,32 +1,53 @@
-# gcc 9.4.0
-CC=gcc
+# Native Linux, C99. Override CC/CFLAGS/CPPFLAGS/LDFLAGS/PYTHON as needed.
+CC = gcc
+CFLAGS ?= -O3 -Wall -Wextra
+CPPFLAGS ?=
+LDFLAGS ?=
+PYTHON ?= python3
+OPENSSL_CPPFLAGS ?= -Iopenssl/include/
+OPENSSL_LDFLAGS ?= -Lopenssl/
+ZLIB_LDFLAGS ?= -Llibz
 
-.PHONY: all nossl no-ssl-no-warn webs no_ssl no_ssl_no_warn misc cgi-test cgi-parser-test clean
+SOURCES = src/password.c src/http_auth.c src/conf.c src/base64.c src/misc.c src/compress2.c src/webs.c
+TLS_SOURCES = src/ssl.c src/tls.c src/tls_client.c
+HEADERS = $(wildcard include/*.h)
 
-all:	webs misc
+.PHONY: default all http tls mkpasswd jspz cgi-demo cgi-test cgi-parser-test test clean help misc nossl no-ssl-no-warn webs no_ssl no_ssl_no_warn ftp findip readraw
+default: http cgi-demo
+all: http tls cgi-demo misc
+http: no_ssl mkpasswd jspz
+tls: bin/cornelia_tls mkpasswd jspz
+mkpasswd: bin/mkpasswd
+jspz: bin/jspz
+misc: mkpasswd jspz ftp findip readraw
 
-nossl:	no_ssl misc
-
-no-ssl-no-warn: no_ssl_no_warn misc
-
-webs:
-	$(CC) -o bin/cornelia_d -std=c99 -Wall -Wextra -O3 -Iopenssl/include/ -Llibz -Lopenssl/ src/password.c src/http_auth.c src/conf.c src/base64.c src/misc.c src/compress2.c src/webs.c src/ssl.c src/tls.c src/tls_client.c -lssl -lcrypto -lz
-
+# The old no_ssl target deliberately rebuilds the HTTP executable, even if a
+# legacy "make webs" previously installed a TLS-capable executable there.
 no_ssl:
-	$(CC) -o bin/cornelia_d -std=c99 -DNO_SSL=TRUE -Wall -Wextra -O3 -Llibz src/password.c src/http_auth.c src/conf.c src/base64.c src/misc.c src/webs.c src/compress2.c -Iopenssl/include/ -Lopenssl/ -lcrypto -lz
+	$(CC) -std=c99 -DNO_SSL=TRUE $(CPPFLAGS) $(OPENSSL_CPPFLAGS) $(CFLAGS) $(SOURCES) -o bin/cornelia_d $(LDFLAGS) $(OPENSSL_LDFLAGS) $(ZLIB_LDFLAGS) -lcrypto -lz
 
-no_ssl_no_warn:
-	$(CC) -o bin/cornelia_d -std=c99 -DNO_SSL=TRUE -Llibz src/password.c src/http_auth.c src/conf.c src/base64.c src/misc.c src/webs.c src/compress2.c -Iopenssl/include/ -Lopenssl/ -lcrypto -lz
+bin/cornelia_tls: $(SOURCES) $(TLS_SOURCES) $(HEADERS) makefile.linux
+	$(CC) -std=c99 $(CPPFLAGS) $(OPENSSL_CPPFLAGS) $(CFLAGS) $(SOURCES) $(TLS_SOURCES) -o $@ $(LDFLAGS) $(OPENSSL_LDFLAGS) $(ZLIB_LDFLAGS) -lssl -lcrypto -lz
 
-misc:
-	$(CC) -o bin/mkpasswd -Wall -Wextra -O3 -Iopenssl/include/ -Lopenssl/ src/mkpasswd.c src/password.c -lcrypto
-	$(CC) -o bin/ftp_cornelia -std=c99 -Wall -Wextra -O3 -Iopenssl/include/ -Lopenssl/ src/ftps.c src/misc.c src/ftp.c src/password.c -lssl -lcrypto
-	$(CC) -o bin/findip src/findlip.c
-	$(CC) -o bin/jspz -std=c99 -Wall -O3 src/jspz.c
-	$(CC) -o bin/readraw -std=c99 -O3 src/readraw.c
+bin/mkpasswd: src/mkpasswd.c src/password.c $(HEADERS) makefile.linux
+	$(CC) -std=c99 $(CPPFLAGS) $(OPENSSL_CPPFLAGS) $(CFLAGS) src/mkpasswd.c src/password.c -o $@ $(LDFLAGS) $(OPENSSL_LDFLAGS) -lcrypto
 
+bin/jspz: src/jspz.c $(HEADERS) makefile.linux
+	$(CC) -std=c99 $(CPPFLAGS) $(CFLAGS) src/jspz.c -o $@ $(LDFLAGS)
 
-# Compile the native Linux CGI fixture used by auth-smoke.py.
+ftp:
+	$(CC) -std=c99 $(CPPFLAGS) $(OPENSSL_CPPFLAGS) $(CFLAGS) src/ftps.c src/misc.c src/ftp.c src/password.c -o bin/ftp_cornelia $(LDFLAGS) $(OPENSSL_LDFLAGS) -lssl -lcrypto
+
+findip:
+	$(CC) $(CPPFLAGS) $(CFLAGS) src/findlip.c -o bin/findip $(LDFLAGS)
+
+readraw:
+	$(CC) -std=c99 $(CPPFLAGS) $(CFLAGS) src/readraw.c -o bin/readraw $(LDFLAGS)
+
+# Shared names across platforms: always recompile native CGI files.
+cgi-demo:
+	$(CC) -std=c99 $(CPPFLAGS) $(CFLAGS) cgi-bin/hello-win.c -o cgi-bin/hello-win.cgi $(LDFLAGS)
+
 cgi-test:
 	$(CC) -std=c99 -Wall -Wextra -O2 tests/cgi-fixture.c -o tests/cgi-fixture.cgi
 
@@ -34,12 +55,34 @@ cgi-parser-test:
 	$(CC) -std=c99 -Wall -Wextra -Werror -O2 src/cgi_response.c tests/cgi-response-test.c -o tests/cgi-response-test
 	./tests/cgi-response-test
 
+test: all cgi-test cgi-parser-test
+	$(PYTHON) tests/run-regression.py
+
+# Historical Linux commands. "webs" keeps the legacy TLS-capable d binary
+# for callers that invoke it directly; use "tls" for the separate executable.
+webs: bin/cornelia_tls
+	cp bin/cornelia_tls bin/cornelia_d
+
+nossl: no_ssl misc
+no-ssl-no-warn: no_ssl_no_warn misc
+no_ssl_no_warn:
+	$(CC) -std=c99 -DNO_SSL=TRUE $(CPPFLAGS) $(OPENSSL_CPPFLAGS) $(SOURCES) -o bin/cornelia_d $(LDFLAGS) $(OPENSSL_LDFLAGS) $(ZLIB_LDFLAGS) -lcrypto -lz
+
 clean:
-	-rm -f bin/mkpasswd bin/readraw tests/cgi-fixture.cgi tests/cgi-response-test
-	-rm bin/jspz
-	-rm bin/findip
-	-rm bin/ftp_cornelia
-	-rm bin/cornelia_d
-	echo > log/error.log
-	echo > log/access.log
-	-rm -rf JSPZWD
+	rm -f bin/cornelia_d bin/cornelia_tls bin/mkpasswd bin/jspz bin/ftp_cornelia bin/findip bin/readraw cgi-bin/hello-win.cgi tests/cgi-fixture.cgi tests/cgi-response-test
+
+help:
+	@echo "Cornelia build targets (Linux)"
+	@echo "  make              HTTP server, mkpasswd, JSPZ, CGI demo"
+	@echo "  make http         HTTP server and utilities"
+	@echo "  make tls          TLS-capable server and utilities"
+	@echo "  make all          HTTP, TLS, CGI demo and Linux extras"
+	@echo "  make mkpasswd     Password utility"
+	@echo "  make jspz         JSPZ launcher"
+	@echo "  make cgi-demo     Native CGI demo"
+	@echo "  make cgi-test     Native CGI test fixture"
+	@echo "  make test         Build and run core regression tests"
+	@echo "  make clean        Remove generated binaries only"
+	@echo "  make help         Show this list"
+	@echo "  Legacy: webs, nossl, no_ssl, no-ssl-no-warn, no_ssl_no_warn, misc"
+	@echo "  Extras: ftp, findip, readraw, cgi-parser-test"

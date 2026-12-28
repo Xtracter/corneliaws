@@ -7,17 +7,26 @@ case "$#" in
     0) set -- all ;;
     1)
         case "$1" in
-            all|nossl|no_ssl|no-ssl-no-warn|no_ssl_no_warn) ;;
-            *) echo "Usage: $0 [all|nossl|no_ssl|no-ssl-no-warn|no_ssl_no_warn]" >&2; exit 2 ;;
+            all|default|http|tls|nossl|no_ssl|no-ssl-no-warn|no_ssl_no_warn|webs|misc|mkpasswd|jspz|cgi-demo|cgi-test|cgi-parser-test|test|clean|help) ;;
+            *) echo "Usage: $0 [all|default|http|tls|nossl|no_ssl|no-ssl-no-warn|no_ssl_no_warn|webs|misc|mkpasswd|jspz|cgi-demo|cgi-test|cgi-parser-test|test|clean|help]" >&2; exit 2 ;;
         esac
         ;;
-    *) echo "Usage: $0 [all|nossl|no_ssl|no-ssl-no-warn|no_ssl_no_warn]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [all|default|http|tls|nossl|no_ssl|no-ssl-no-warn|no_ssl_no_warn|webs|misc|mkpasswd|jspz|cgi-demo|cgi-test|cgi-parser-test|test|clean|help]" >&2; exit 2 ;;
 esac
 
+case "$1" in
+    all|default|http|tls|nossl|no_ssl|no-ssl-no-warn|no_ssl_no_warn) ;;
+    *) exec make "$@" ;;
+esac
 cat conf/head.txt
 make "$@"
 
 echo "----------- CORNELIA INSTALLED OK ------------"
 printf 'export CORNELIA_HOME=%q\n' "$PWD"
-echo "Start Cornelia: bin/cornelia.sh start http"
-echo "Stop Cornelia:  bin/cornelia.sh stop http"
+mode=http
+[[ "$1" != tls ]] || mode=tls
+echo "Start Cornelia: bin/cornelia.sh start $mode"
+echo "Stop Cornelia:  bin/cornelia.sh stop $mode"
+if [[ "$1" == all ]]; then
+    echo "HTTPS: bin/cornelia.sh start tls"
+fi

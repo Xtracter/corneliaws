@@ -1,6 +1,14 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "../include/http_auth.h"
 #include "../include/password.h"
 #include <strings.h>
+#include <fcntl.h>
+#ifdef _WIN32
+#include <io.h>
+#include <stdint.h>
+#endif
 
 int corny_auth_path_valid(const char *path) {
     if (path[0] != '/') return 0;
@@ -20,16 +28,157 @@ int corny_auth_path_valid(const char *path) {
     }
 }
 
-int corny_auth_file_valid(const char *file) {
-    size_t n = strlen(file);
-    if (n < 8 || n > 127 || file[0] == '.' || strcmp(file+n-7, ".passwd"))
-        return 0;
-    for (; *file; ++file) {
-        unsigned char c = (unsigned char)*file;
+/* Both separators are accepted in configuration, not passed through to the
+ * filesystem. A single leading ./ (or .\) explicitly selects the home root. */
+static int separator(char c) {
+    return c == '/' || c == '\\';
+}
+
+static int file_component_valid(const char *p, size_t n) {
+    if (!n || p[0] == '.' || p[n-1] == '.') return 0;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)p[i];
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
               (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')) return 0;
     }
+    /* Reject DOS device names, even with an extension, on both platforms. */
+    size_t base = 0;
+    while (base < n && p[base] != '.') ++base;
+    if (base == 3 && (!strncasecmp(p, "CON", 3) || !strncasecmp(p, "PRN", 3) ||
+                      !strncasecmp(p, "AUX", 3) || !strncasecmp(p, "NUL", 3))) return 0;
+    if (base == 4 && (!strncasecmp(p, "COM", 3) || !strncasecmp(p, "LPT", 3)) &&
+        p[3] >= '0' && p[3] <= '9') return 0;
     return 1;
+}
+
+int corny_auth_file_valid(const char *file) {
+    if (!file) return 0;
+    size_t n = strlen(file);
+    if (n < 8 || n > 127 || strcmp(file+n-7, ".passwd")) return 0;
+    const char *start = file;
+    if (start[0] == '.' && separator(start[1])) start += 2;
+    for (const char *p = start;; ++p) {
+        if (!*p || separator(*p)) {
+            size_t len = (size_t)(p-start);
+            if (!file_component_valid(start, len)) return 0;
+            if (!*p) return len > 7;
+            start = p+1;
+        }
+    }
+}
+
+/* Preserve the historical bare-name lookup in conf/. Explicit paths are
+ * relative to CORNELIA_HOME; never fall back to another password file. */
+static int password_relative(const char *file, char relative[133]) {
+    if (!corny_auth_file_valid(file)) return 0;
+    if (!strchr(file, '/') && !strchr(file, '\\')) {
+        memcpy(relative, "conf/", 5);
+        strcpy(relative+5, file); /* Validated maximum: 127 bytes. */
+    } else {
+        if (file[0] == '.' && separator(file[1])) file += 2;
+        strcpy(relative, file);
+    }
+    for (char *p = relative; *p; ++p) if (*p == '\\') *p = '/';
+    return 1;
+}
+
+#ifdef _WIN32
+/* Pin the trusted installation root and each child directory with no write
+ * or delete sharing. Reject all reparse points (including junctions), check
+ * the actual opened path, then read the very same checked file handle. */
+static int auth_final_path(HANDLE h, char *out, DWORD cap) {
+    DWORD n = GetFinalPathNameByHandleA(h, out, cap,
+                                      FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    return n && n < cap;
+}
+
+static FILE *open_password(const char *home, char *relative) {
+    HANDLE dirs[128], h = INVALID_HANDLE_VALUE;
+    size_t count = 0;
+    FILE *stream = NULL;
+    char actual[4096], candidate[4096];
+    const char *path = home;
+    char *part = relative;
+    int is_dir = 1;
+    for (;;) {
+        h = CreateFileA(path, is_dir ? FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY : GENERIC_READ,
+                        FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                        FILE_FLAG_OPEN_REPARSE_POINT |
+                        (is_dir ? FILE_FLAG_BACKUP_SEMANTICS : 0), NULL);
+        if (h == INVALID_HANDLE_VALUE) break;
+        BY_HANDLE_FILE_INFORMATION info;
+        if (GetFileType(h) != FILE_TYPE_DISK ||
+            !GetFileInformationByHandle(h, &info) ||
+            (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            !!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != is_dir ||
+            (!is_dir && info.nNumberOfLinks != 1) ||
+            !auth_final_path(h, actual, sizeof(actual)) ||
+            (count && _stricmp(path, actual))) break;
+        if (!is_dir) {
+            int fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY);
+            if (fd >= 0) {
+                h = INVALID_HANDLE_VALUE; /* CRT now owns the handle. */
+                stream = _fdopen(fd, "rb");
+                if (!stream) _close(fd);
+            }
+            break;
+        }
+        if (count == sizeof(dirs)/sizeof(dirs[0])) break;
+        dirs[count++] = h;
+        h = INVALID_HANDLE_VALUE;
+        char *slash = strchr(part, '/');
+        if (slash) *slash = 0;
+        size_t len = strlen(actual);
+        int n = snprintf(candidate, sizeof(candidate), "%s%s%s", actual,
+                         actual[len-1] == '\\' ? "" : "\\", part);
+        if (n <= 0 || (size_t)n >= sizeof(candidate)) break;
+        path = candidate;
+        is_dir = slash != NULL;
+        if (slash) part = slash+1;
+    }
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    while (count) CloseHandle(dirs[--count]);
+    return stream;
+}
+#else
+/* Directory-relative opens never follow links, even if a component is
+ * replaced between lookups. Nonblocking avoids hanging on a FIFO. */
+static FILE *open_password(const char *home, char *relative) {
+    int dir = open(home, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir < 0) return NULL;
+    char *part = relative, *slash;
+    while ((slash = strchr(part, '/')) != NULL) {
+        *slash = 0;
+        int next = openat(dir, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        close(dir);
+        if (next < 0) return NULL;
+        dir = next;
+        part = slash+1;
+    }
+    int fd = openat(dir, part, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    close(dir);
+    if (fd < 0) return NULL;
+    struct stat info;
+    if (fstat(fd, &info) || !S_ISREG(info.st_mode) || info.st_nlink != 1) {
+        close(fd);
+        return NULL;
+    }
+    FILE *stream = fdopen(fd, "rb");
+    if (!stream) close(fd);
+    return stream;
+}
+#endif
+
+static int password_match(const server_conf *conf, const auth_conf *realm,
+                          const char *user, const char *password) {
+    char relative[133];
+    if (!corny_username_valid(user) || !corny_password_valid(password) ||
+        !password_relative(realm->password_file, relative)) return 0;
+    FILE *stream = open_password(conf->workdir, relative);
+    if (!stream) return 0;
+    int result = corny_password_stream(stream, user, password);
+    fclose(stream);
+    return result == 1;
 }
 
 int corny_auth_prefix(const char *path, const char *prefix) {
@@ -122,16 +271,12 @@ int corny_auth_request(http_request *req, const server_conf *conf, const char *p
     /* Route rewrites must not switch between protected realms. */
     if (req->authenticated_realm) return deny(req, NULL);
     char decoded[CORNY_USER_MAX+CORNY_PASSWORD_MAX+2] = {0};
-    char file[4096];
     int okay = 0;
     if (!basic(req, decoded, sizeof(decoded))) {
         char *colon = strchr(decoded, ':');
         if (colon) {
             *colon++ = 0;
-            int n = snprintf(file, sizeof(file), "%s/conf/%s", conf->workdir,
-                             realm->password_file);
-            if (n > 0 && (size_t)n < sizeof(file) &&
-                corny_password_file(file, decoded, colon) == 1) {
+            if (password_match(conf, realm, decoded, colon)) {
                 strcpy(req->authenticated_user, decoded);
                 req->authenticated_realm = realm;
                 okay = 1;

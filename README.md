@@ -22,7 +22,7 @@ sudo apt update
 sudo apt install git build-essential libssl-dev zlib1g-dev
 git clone https://github.com/Xtracter/corneliaws.git
 cd corneliaws
-./build_all
+make
 ```
 
 Edit `conf/corny.conf` (for example, with `nano conf/corny.conf`).
@@ -67,10 +67,10 @@ by other programs. Do not copy those libraries into system directories.
 Optional: install `python3` and `openssl` for the regression tests and
 certificate tooling. For TLS, configure your own certificate and private
 key in `conf/corny.conf` using `server.tls.certcrt` and
-`server.tls.keycrt`, then repeat the launch command with `start tls`
-instead of `start http`. Use `stop tls` to stop it. The older SSL mode is
-deprecated. To build an HTTP-only web executable, use `./build_all nossl`
-(libcrypto is still required); `./build_all` restores the full build.
+`server.tls.keycrt`, run `make tls`, then repeat the launch command with
+`start tls` instead of `start http`. Use `stop tls` to stop it. The older SSL mode
+is deprecated. Linux HTTP-only builds still need libcrypto for password hashing.
+Run `make all` (or the legacy `./build_all`) for both server binaries and Linux extras.
 
 ### Windows (64-bit Windows 10/11)
 
@@ -110,10 +110,11 @@ If you prefer GNU Make (including native GNU Make 3.80), the equivalent
 build from CMD is:
 
 ```bat
-make PLATFORM=windows
+make
 ```
 
 If your Make executable is called `mingw32-make`, use that name instead.
+The root makefile automatically detects Windows; `PLATFORM=windows` is optional.
 
 **Optional HTTPS:** TLS requires a matching 64-bit MinGW-w64 OpenSSL SDK
 (headers and import libraries) and its runtime DLLs. If the SDK is not
@@ -136,6 +137,69 @@ bin\cornelia-windows.cmd tls
 The default HTTPS port is 8443. See [Windows setup](docs/WINDOWS.md) for
 certificate creation and additional troubleshooting. MSYS2 UCRT64 is an
 optional way to obtain GCC and OpenSSL, not a requirement for Cornelia.
+
+## Build commands (Linux and Windows)
+
+Run these from the repository root. Start with `make help`. The top-level
+makefile selects the native platform automatically. On Windows, `build.cmd`
+accepts the same public targets without needing Make (one target per invocation).
+
+| Command | Result |
+| --- | --- |
+| `make` or `make default` | HTTP server, mkpasswd, JSPZ, native CGI demo |
+| `make http` | HTTP server, mkpasswd and JSPZ |
+| `make tls` | TLS-capable server, mkpasswd and JSPZ |
+| `make all` | Both server binaries, utilities, CGI demo; Linux also builds FTP/FTPS, findip and readraw |
+| `make mkpasswd` | Password utility only |
+| `make jspz` | JSPZ launcher only |
+| `make cgi-demo` | Native CGI demo (`cgi-bin/hello-win.cgi`) |
+| `make cgi-test` | Native CGI fixture (compile only; needed by auth/CGI tests) |
+| `make cgi-parser-test` | Compile and run the portable CGI parser unit test |
+| `make test` | Build all, build fixtures and run the core regression tests |
+| `make clean` | Remove generated binaries and fixtures only |
+| `make help` | Display build targets |
+
+HTTP and TLS are separate executables on both platforms:
+
+| Linux | Windows |
+| --- | --- |
+| `bin/cornelia_d` | `bin/cornelia_d.exe` |
+| `bin/cornelia_tls` | `bin/cornelia_tls.exe` |
+| `bin/mkpasswd` | `bin/mkpasswd.exe` |
+| `bin/jspz` | `bin/jspz.exe` |
+
+`make all` and `make test` require TLS build dependencies; the default
+Windows build still requires only native GCC, with no OpenSSL SDK.
+`make test` requires native Python 3 and the OpenSSL command-line tool.
+Use `make test PYTHON=python` (or set `PYTHON` for build.cmd) to override
+the Python launcher. Stop any running server before rebuilding or cleaning.
+
+**Clean is non-destructive to runtime data:** logs, configuration,
+passwords, certificates, web content, uploads, JSPZ working data and
+runtime PID files are preserved. Only the platform's generated binaries
+and the two generated shared-name CGI files are removed. A clean on
+one platform does not remove the other platform's named executables.
+The native CGI demo and test fixture are always recompiled for the
+chosen platform; do not run a fixture built for another OS.
+
+### Compatibility with older builds
+
+- Linux: `make nossl`, `make no_ssl`, `make no-ssl-no-warn`,
+  `make no_ssl_no_warn`, `make misc` and `make webs` remain available.
+  The historical `make webs` also copies the TLS-capable server to
+  `bin/cornelia_d` for scripts that invoke that exact legacy binary.
+  The next `make http` or `make nossl` restores the HTTP-only executable.
+  Do not combine opposing legacy targets in one parallel Make invocation.
+- Linux: the default `make` now builds HTTP only rather than the old
+  TLS-capable distribution. `./build_all` still builds the full distribution,
+  and `./clean_all` now preserves runtime data.
+- Linux: start HTTP and TLS using `bin/cornelia.sh start http` and
+  `bin/cornelia.sh start tls` respectively. For features requiring TLS
+  support inside an HTTP listener (e.g. HTTPS upstream proxy), build
+  `make tls` and set `CORNELIA_HTTP_USE_TLS=1` for the HTTP start.
+- Windows: plain `build.cmd` and `make` remain HTTP-only. Explicit
+  `build.cmd all` and `make all` now also build TLS. Existing explicit
+  HTTP, TLS and CGI commands still work.
 
 ## Features
 
@@ -227,10 +291,16 @@ interoperability review; do not use them to enforce authorization.
 Run tests from the repository root with Python 3 and OpenSSL CLI available.
 They use temporary sites, credentials and ports rather than your real server.
 
-Linux (after a full build):
+The normal core test command is simply `make test` on either platform
+(or `build.cmd test` in Windows CMD). It builds both server modes, runs the
+portable CGI parser test, then the platform's existing isolated HTTP/TLS
+and authentication suites (plus the Linux launcher lifecycle or Windows
+upload tests).
+
+To run individual Linux tests after a full build:
 
 ```sh
-make cgi-test cgi-parser-test
+make all cgi-test cgi-parser-test
 python3 tests/linux-smoke.py
 python3 tests/linux-smoke.py --tls
 python3 tests/linux-maintenance-smoke.py
@@ -267,8 +337,11 @@ and resource limits in particular require further review.
 Use trusted local administrators and trusted CGI/JSPZ code; do not run the
 server with elevated privileges.
 
-Authentication uses PBKDF2-HMAC-SHA256 on both platforms. Old DES password
-records must be regenerated. Use your own certificates and private keys,
+Authentication uses PBKDF2-HMAC-SHA256 on both platforms. Password files can
+use safe paths relative to `CORNELIA_HOME` (e.g. `conf/admin.passwd`); bare
+names still resolve under `conf/`. See [authentication](docs/AUTH.md).
+Old DES password records must be regenerated. Use your own certificates
+and private keys,
 and never commit local credentials, keys, logs or uploads. Rotate any
 secrets previously committed to Git; removing them from the current tree
 does not remove them from history.

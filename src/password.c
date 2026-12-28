@@ -130,6 +130,13 @@ int corny_password_file(const char *path, const char *user, const char *password
     if (!corny_username_valid(user) || !corny_password_valid(password)) return 0;
     FILE *fd = fopen(path, "rb");
     if (!fd) return -1;
+    int result = corny_password_stream(fd, user, password);
+    fclose(fd);
+    return result;
+}
+
+int corny_password_stream(FILE *fd, const char *user, const char *password) {
+    if (!corny_username_valid(user) || !corny_password_valid(password)) return 0;
     char line[512], selected[CORNY_HASH_LENGTH+1] = {0};
     char (*users)[CORNY_USER_MAX+1] = calloc(MAX_USERS, sizeof(*users));
     int result = -1, count = 0;
@@ -173,6 +180,5 @@ done:
     corny_secret_clear(selected, sizeof(selected));
     corny_secret_clear(line, sizeof(line));
     free(users);
-    fclose(fd);
     return result;
 }

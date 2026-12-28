@@ -1,6 +1,6 @@
 """Linux static-file and directory-listing regression tests.
 
-Build with make webs. Run: python3 tests/linux-maintenance-smoke.py [--tls]
+Build with make all. Run: python3 tests/linux-maintenance-smoke.py [--tls]
 Optional: --exe bin/cornelia-asan to test an instrumented build.
 The server uses a temporary site and ephemeral port. No real site is modified.
 """
@@ -19,11 +19,11 @@ import time
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--tls", action="store_true")
-parser.add_argument("--exe", default="bin/cornelia_d")
+parser.add_argument("--exe", default=None)
 args = parser.parse_args()
 if os.name != "posix":
     raise SystemExit("This suite covers the Linux directory-listing implementation.")
-exe = Path(args.exe)
+exe = Path(args.exe or ("bin/cornelia_tls" if args.tls else "bin/cornelia_d"))
 if not exe.is_absolute():
     exe = root / exe
 

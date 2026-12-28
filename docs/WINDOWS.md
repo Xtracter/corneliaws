@@ -6,15 +6,17 @@ select another local IPv4 address or 0.0.0.0.
 
 ## Build and start
 
-Follow the MSYS2 UCRT64 installation/build steps in the
-[README](../README.md). The root makefile also accepts:
+Follow the native GCC Quick Start in the [README](../README.md).
+MSYS2 UCRT64 is optional. From CMD, use `build.cmd` for HTTP only
+or `build.cmd all` for HTTP and TLS. With Make installed, use the
+same targets as on Linux:
 
 ```sh
-make PLATFORM=windows -B http tls cgi-demo cgi-test
+make all cgi-test
 ```
 
-The -B rebuilds fixtures and binaries natively; a Linux CGI fixture
-cannot run on Windows. The HTTP binary needs only system/UCRT DLLs.
+The CGI demo and test fixture are always rebuilt natively; a Linux CGI
+fixture cannot run on Windows. `make -B` also forces server recompilation. The HTTP binary needs only system/UCRT DLLs.
 For TLS, put the matching OpenSSL DLLs from the UCRT64 installation
 on PATH or beside bin/cornelia_tls.exe. Use the actual installed DLL
 names rather than assuming a fixed OpenSSL version. For example, from
@@ -133,7 +135,8 @@ request. Slow or oversized rejected bodies may still be interrupted.
 
 Run from the repository root in a native Windows CMD, with Python 3 and
 matching OpenSSL CLI/DLLs available. Do not start the real server for
-these tests.
+these tests. Use `make test` or `build.cmd test` to build and run the
+core suite, or run the individual tests below after `make all cgi-test`.
 
 ```bat
 py -3 tests\windows-smoke.py

@@ -2,6 +2,7 @@
 #define CORNELIA_PASSWORD_H
 
 #include <stddef.h>
+#include <stdio.h>
 
 #define CORNY_USER_MAX 63
 #define CORNY_PASSWORD_MAX 256
@@ -16,5 +17,7 @@ int corny_password_hash(const char *password, char out[CORNY_HASH_LENGTH+1]);
 int corny_password_check(const char *password, const char *hash);
 /* All records must be well formed; duplicate users are rejected. */
 int corny_password_file(const char *path, const char *user, const char *password);
+/* Verify an already-open binary stream; caller retains ownership. */
+int corny_password_stream(FILE *fd, const char *user, const char *password);
 void corny_secret_clear(void *ptr, size_t size);
 #endif

@@ -26,14 +26,37 @@ endif
 SOURCES = src/webs.c src/base64.c src/conf.c src/misc.c src/platform_win.c src/windows_static.c src/windows_upload.c src/windows_cgi.c src/jspz_win_paths.c src/cgi_response.c src/password.c src/http_auth.c
 HEADERS = $(wildcard include/*.h)
 
-.PHONY: all http tls cgi-demo cgi-test mkpasswd jspz clean
-all: http cgi-demo mkpasswd
+.PHONY: default all http tls cgi-demo cgi-test cgi-parser-test test mkpasswd jspz clean help cgi-bin/hello-win.cgi tests/cgi-fixture.cgi
+default: http cgi-demo
+all: http tls cgi-demo
 http: bin/cornelia_d.exe bin/mkpasswd.exe bin/jspz.exe
 tls: bin/cornelia_tls.exe bin/mkpasswd.exe bin/jspz.exe
 mkpasswd: bin/mkpasswd.exe
 jspz: bin/jspz.exe
+# CGI filenames are shared with Linux; rebuild them for this platform.
 cgi-demo: cgi-bin/hello-win.cgi
+cgi-bin/hello-win.cgi:
+	$(CC) -std=c99 $(CPPFLAGS) $(CFLAGS) cgi-bin/hello-win.c -o cgi-bin/hello-win.cgi $(LDFLAGS)
 cgi-test: tests/cgi-fixture.cgi
+tests/cgi-fixture.cgi:
+	$(CC) -std=c99 $(CPPFLAGS) $(CFLAGS) tests/cgi-fixture.c -o tests/cgi-fixture.cgi $(LDFLAGS)
+
+ifeq ($(NATIVE_CMD),yes)
+  PYTHON ?= py -3
+else
+  PYTHON ?= python
+endif
+
+cgi-parser-test:
+	$(CC) -std=c99 -Wall -Wextra -Werror -O2 src/cgi_response.c tests/cgi-response-test.c -o tests/cgi-response-test.exe
+ifeq ($(NATIVE_CMD),yes)
+	tests\cgi-response-test.exe
+else
+	./tests/cgi-response-test.exe
+endif
+
+test: all cgi-test cgi-parser-test
+	$(PYTHON) tests/run-regression.py
 
 bin/cornelia_d.exe: $(SOURCES) $(HEADERS) makefile.windows
 	$(CC) -std=c99 -D_WIN32_WINNT=0x0601 -DNO_SSL $(CPPFLAGS) $(CFLAGS) $(SOURCES) -o $@ $(LDFLAGS) -lws2_32 -lbcrypt
@@ -41,22 +64,36 @@ bin/cornelia_d.exe: $(SOURCES) $(HEADERS) makefile.windows
 bin/cornelia_tls.exe: $(SOURCES) $(HEADERS) makefile.windows
 	$(CC) -std=c99 -D_WIN32_WINNT=0x0601 $(CPPFLAGS) $(OPENSSL_CPPFLAGS) $(CFLAGS) $(SOURCES) -o $@ $(LDFLAGS) $(OPENSSL_LDFLAGS) $(OPENSSL_LIBS) -lws2_32 -lbcrypt
 
-cgi-bin/hello-win.cgi: cgi-bin/hello-win.c makefile.windows
-	$(CC) -std=c99 $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
-
-tests/cgi-fixture.cgi: tests/cgi-fixture.c makefile.windows
-	$(CC) -std=c99 $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
-
 bin/mkpasswd.exe: src/mkpasswd.c src/password.c include/password.h makefile.windows
 	$(CC) -std=c99 -D_WIN32_WINNT=0x0601 $(CPPFLAGS) $(CFLAGS) src/mkpasswd.c src/password.c -o $@ $(LDFLAGS) -lbcrypt
 
 bin/jspz.exe: src/jspz_win.c src/jspz_win_paths.c include/jspz_win_paths.h makefile.windows
 	$(CC) -std=c99 -D_WIN32_WINNT=0x0601 -municode $(CPPFLAGS) $(CFLAGS) src/jspz_win.c src/jspz_win_paths.c -o $@ $(LDFLAGS)
 
-CLEAN_FILES = bin/jspz.exe bin/mkpasswd.exe bin/cornelia_d.exe bin/cornelia_tls.exe cgi-bin/hello-win.cgi tests/cgi-fixture.cgi
+CLEAN_FILES = bin/jspz.exe bin/mkpasswd.exe bin/cornelia_d.exe bin/cornelia_tls.exe cgi-bin/hello-win.cgi tests/cgi-fixture.cgi tests/cgi-response-test.exe
 clean:
 ifeq ($(NATIVE_CMD),yes)
-	for %F in ($(subst /,\,$(CLEAN_FILES))) do if exist "%F" del /q "%F"
+	cmd.exe /d /c build.cmd clean
 else
 	rm -f $(CLEAN_FILES)
 endif
+ifeq ($(NATIVE_CMD),yes)
+  ECHO = cmd.exe /d /c echo
+else
+  ECHO = echo
+endif
+
+help:
+	@$(ECHO) Cornelia build targets - Windows
+	@$(ECHO)   make             - HTTP server, mkpasswd, JSPZ, CGI demo
+	@$(ECHO)   make http        - HTTP server and utilities
+	@$(ECHO)   make tls         - TLS-capable server and utilities
+	@$(ECHO)   make all         - HTTP, TLS and CGI demo
+	@$(ECHO)   make mkpasswd    - Password utility
+	@$(ECHO)   make jspz        - JSPZ launcher
+	@$(ECHO)   make cgi-demo    - Native CGI demo
+	@$(ECHO)   make cgi-test    - Native CGI test fixture
+	@$(ECHO)   make test        - Build and run core regression tests
+	@$(ECHO)   make clean       - Remove generated binaries only
+	@$(ECHO)   make help        - Show this list
+	@$(ECHO)   Extra: cgi-parser-test
