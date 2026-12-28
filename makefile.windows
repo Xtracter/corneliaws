@@ -1,4 +1,4 @@
-# Native 64-bit Windows from MSYS2 UCRT64 or a MinGW-w64 cross compiler.
+# Native 64-bit Windows from CMD, MSYS2 UCRT64, or a MinGW-w64 cross compiler.
 # Does not use the bundled Linux .so libraries.
 CC = gcc
 CFLAGS ?= -O3 -Wall -Wextra
@@ -8,13 +8,28 @@ OPENSSL_CPPFLAGS ?=
 OPENSSL_LDFLAGS ?=
 OPENSSL_LIBS ?= -lssl -lcrypto
 
+# Optional OpenSSL SDK root (include/ and lib/). Existing flag overrides work.
+ifneq ($(strip $(OPENSSL_DIR)),)
+  OPENSSL_CPPFLAGS += -I"$(OPENSSL_DIR)/include"
+  OPENSSL_LDFLAGS += -L"$(OPENSSL_DIR)/lib"
+endif
+
+# MSYS2 and POSIX cross-builds keep their existing shell. Native Windows
+# Make (including 3.80) uses CMD and does not require sh.exe or rm.exe.
+ifeq ($(OS),Windows_NT)
+  ifeq ($(strip $(MSYSTEM)),)
+    SHELL := cmd.exe
+    NATIVE_CMD := yes
+  endif
+endif
+
 SOURCES = src/webs.c src/base64.c src/conf.c src/misc.c src/platform_win.c src/windows_static.c src/windows_upload.c src/windows_cgi.c src/jspz_win_paths.c src/cgi_response.c src/password.c src/http_auth.c
 HEADERS = $(wildcard include/*.h)
 
 .PHONY: all http tls cgi-demo cgi-test mkpasswd jspz clean
 all: http cgi-demo mkpasswd
 http: bin/cornelia_d.exe bin/mkpasswd.exe bin/jspz.exe
-tls: bin/cornelia_tls.exe bin/jspz.exe
+tls: bin/cornelia_tls.exe bin/mkpasswd.exe bin/jspz.exe
 mkpasswd: bin/mkpasswd.exe
 jspz: bin/jspz.exe
 cgi-demo: cgi-bin/hello-win.cgi
@@ -38,5 +53,10 @@ bin/mkpasswd.exe: src/mkpasswd.c src/password.c include/password.h makefile.wind
 bin/jspz.exe: src/jspz_win.c src/jspz_win_paths.c include/jspz_win_paths.h makefile.windows
 	$(CC) -std=c99 -D_WIN32_WINNT=0x0601 -municode $(CPPFLAGS) $(CFLAGS) src/jspz_win.c src/jspz_win_paths.c -o $@ $(LDFLAGS)
 
+CLEAN_FILES = bin/jspz.exe bin/mkpasswd.exe bin/cornelia_d.exe bin/cornelia_tls.exe cgi-bin/hello-win.cgi tests/cgi-fixture.cgi
 clean:
-	rm -f bin/jspz.exe bin/mkpasswd.exe bin/cornelia_d.exe bin/cornelia_tls.exe cgi-bin/hello-win.cgi tests/cgi-fixture.cgi
+ifeq ($(NATIVE_CMD),yes)
+	for %F in ($(subst /,\,$(CLEAN_FILES))) do if exist "%F" del /q "%F"
+else
+	rm -f $(CLEAN_FILES)
+endif
