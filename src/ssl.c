@@ -60,14 +60,17 @@ char* read_ssl_passwd(char* passwd, int size){
  return passwd;
 }
 
-int create_socket(int port) {
+int create_socket(int port, const char *bind_address) {
 
     int s;
-    struct sockaddr_in addr;
+    struct sockaddr_in addr = {0};
 
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (inet_pton(AF_INET, bind_address, &addr.sin_addr) != 1) {
+        fprintf(stderr, "Invalid legacy SSL bind address: %s\n", bind_address);
+        return -1;
+    }
 
     s = socket(AF_INET, SOCK_STREAM, 0);
     if (s < 0) {
@@ -133,8 +136,10 @@ void init_ssl_server(const server_conf* serv_conf){
 	(void)(use_cert);
 	(void)(use_prv);
 
-	sockfd=create_socket(serv_conf->ssl_port);
-	printf("Cornelia listening on %d [HTTPS/SSL]\n", serv_conf->ssl_port);
+	sockfd=create_socket(serv_conf->ssl_port, serv_conf->bind_address);
+	if (sockfd < 0) exit(EXIT_FAILURE);
+	printf("Cornelia listening on %s:%d [HTTPS/SSL]\n",
+	       serv_conf->bind_address, serv_conf->ssl_port);
 	int loop=1;
 
 	while(loop){

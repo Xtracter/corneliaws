@@ -1,8 +1,8 @@
 # HTTP authentication
 
 Both platforms use the same PBKDF2 password format. Regenerate all legacy
-DES records before using protected routes. Windows is loopback-only;
-Linux credentials outside loopback require TLS.
+DES records before using protected routes. Both platforms require TLS
+for protected requests from non-loopback TCP peers.
 
 ## Create or migrate a password file (Windows CMD)
 

@@ -76,7 +76,7 @@ int corny_win_timeout(corny_socket s, long microseconds) {
             == SOCKET_ERROR ? -1 : 0;
 }
 
-static corny_socket open_listener(unsigned int port) {
+static corny_socket open_listener(unsigned int port, const char *bind_address) {
     corny_socket listener = WSASocketA(AF_INET, SOCK_STREAM, IPPROTO_TCP,
                                        NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
     if (listener == INVALID_SOCKET) {
@@ -86,8 +86,11 @@ static corny_socket open_listener(unsigned int port) {
     struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
     addr.sin_port = htons((u_short)port);
-    /* Intentional safety boundary for the first Windows development port. */
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (inet_pton(AF_INET, bind_address, &addr.sin_addr) != 1) {
+        fprintf(stderr, "Invalid Windows bind address: %s\n", bind_address);
+        closesocket(listener);
+        return INVALID_SOCKET;
+    }
     if (setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
                    (const char *)&exclusive, sizeof(exclusive)) == SOCKET_ERROR ||
         bind(listener, (struct sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR ||
@@ -266,8 +269,10 @@ static int serve_worker(HANDLE pipe, int tls) {
     int peer_len = sizeof(peer);
     char ip[INET_ADDRSTRLEN] = {0};
     result = 1;
+    /* The parent listener controls which local interfaces accept connections.
+     * Workers receive its accepted socket; keep the real peer IP for auth/CGI. */
     if (getpeername(client, (struct sockaddr *)&peer, &peer_len) == SOCKET_ERROR ||
-        peer.sin_family != AF_INET || peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK) ||
+        peer.sin_family != AF_INET ||
         !inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip))) goto done;
 
     if (!tls) {
@@ -311,7 +316,7 @@ static int serve_parent(unsigned int port, int tls) {
         SSL_CTX_free(ctx);
     }
 #endif
-    corny_socket listener = open_listener(port);
+    corny_socket listener = open_listener(port, serv_conf.bind_address);
     if (listener == INVALID_SOCKET) return 1;
     HANDLE job = CreateJobObjectA(NULL, NULL);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
@@ -325,7 +330,8 @@ static int serve_parent(unsigned int port, int tls) {
         return 1;
     }
     win_worker workers[WIN_MAX_WORKERS] = {0};
-    printf("Cornelia listening on 127.0.0.1:%u [%s]\n", port, tls ? "HTTPS/TLS" : "HTTP");
+    printf("Cornelia listening on %s:%u [%s]\n", serv_conf.bind_address,
+           port, tls ? "HTTPS/TLS" : "HTTP");
     printf("Server PID: %lu (Ctrl+C to stop)\n", (unsigned long)GetCurrentProcessId());
     fflush(stdout);
     int status = 0;

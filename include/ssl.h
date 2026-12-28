@@ -24,7 +24,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "webs.h"
 
 void init_ssl_server(const server_conf* serv_conf);
-int create_socket(int port);
+int create_socket(int port, const char *bind_address);
 int ssl_read(void* cSSL, char* buffer, int len);
 int ssl_write(void* cSSL, const char* buffer, int len);
 

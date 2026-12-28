@@ -128,7 +128,8 @@ From a browser or another CMD window:
     curl.exe --data-binary "Hello" http://127.0.0.1:8080/cgi-bin/jspz-demo.jspz
 
 Use your existing trusted local certificate for HTTPS, as documented in
-[WINDOWS.md](WINDOWS.md). Windows remains bound to loopback.
+[WINDOWS.md](WINDOWS.md). Windows binds to loopback by default; see the
+README for the optional bind-address setting.
 
 ## Regression tests
 

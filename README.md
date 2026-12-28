@@ -30,6 +30,7 @@ The checked-in configuration may use ports 80/443; use these unprivileged
 ports instead and keep the legacy write endpoints disabled:
 
 ```ini
+server.bind.address=127.0.0.1
 server.port=8080
 server.tls.port=8443
 server.allow.http.put=no
@@ -54,9 +55,8 @@ bin/cornelia.sh stop http
 ```
 
 If startup fails, check `log/http-error.log` and whether port 8080 is
-already in use. Linux can listen on all network interfaces: keep the
-development server on a trusted network and restrict access with your
-firewall. Do not start it with sudo.
+already in use. The Quick Start binds to loopback for local development.
+Do not start the server with sudo.
 
 Set `CORNELIA_HOME` again in any new terminal. The
 `LD_LIBRARY_PATH` assignment applies only to the launch command, allowing
@@ -102,8 +102,8 @@ Press Ctrl+C in the server's Command Prompt to stop it.
 The default `build.cmd` builds the HTTP server, password utility, JSPZ
 launcher and CGI demo. No Make, MSYS2, OpenSSL SDK or Java is required for
 this HTTP build. The Windows launcher sets `CORNELIA_HOME` automatically
-and starts the server using `conf\corny-windows.conf`. Windows listens on
-loopback only.
+and starts the server using `conf\corny-windows.conf`. The default bind
+address is loopback.
 
 If you prefer GNU Make (including native GNU Make 3.80), the equivalent
 build from CMD is:
@@ -147,7 +147,7 @@ optional way to obtain GCC and OpenSSL, not a requirement for Cornelia.
 | Directory listing, virtual hosts, proxy, custom endpoints | Yes | Not implemented |
 | FTP/FTPS | Experimental | Not implemented |
 | PUT/DELETE | Legacy REST implementation; disable pending review | Optional isolated HTTPS-only store |
-| Listener | Configurable | Loopback only |
+| IPv4 bind address | Configurable | Configurable |
 
 Java is optional: ordinary HTTP, TLS and CGI do not require a JDK.
 On Windows, JSPZ discovers Java via an optional override, JAVA_HOME or PATH.
@@ -166,6 +166,33 @@ On Windows, JSPZ discovers Java via an optional override, JAVA_HOME or PATH.
 - Set both `server.allow.http.put=no` and `server.allow.http.delete=no`
   unless deliberately enabling the reviewed Windows store. Linux's legacy
   write implementation is different and should remain disabled.
+
+### Network interfaces (Linux and Windows)
+
+Set `server.bind.address` in the `[server_conf]` section of your platform's
+configuration file. This applies to HTTP and TLS (and the deprecated Linux
+SSL listener), not FTP.
+
+```ini
+server.bind.address=127.0.0.1
+```
+
+- `127.0.0.1`: local connections only (default in both supplied configs).
+- `0.0.0.0`: listen on all IPv4 interfaces.
+- A specific local IPv4 address (for example `192.168.1.10`): listen only on
+  that interface/address, provided it exists on your computer.
+
+Restart the server after changing the address. Invalid or duplicate
+values are rejected; hostnames and IPv6 are not supported. For backward
+compatibility, an older Linux config with no setting still binds to all
+interfaces; an older Windows config still binds to loopback.
+
+For LAN access, choose the actual local IPv4 address or `0.0.0.0`, allow
+only intended clients through the OS firewall, and use the machine's LAN
+address in the browser. The wildcard is a bind address, not a browser URL.
+Remote protected routes require HTTPS. A reverse proxy must enforce its
+own access and TLS policy: Cornelia sees the TCP peer, not the original
+client behind a proxy. The bind option is not a production security review.
 
 ### Linux-specific development features
 
@@ -215,15 +242,27 @@ The Linux maintenance suite covers bounded, escaped directory listings,
 MIME selection and virtual-host behavior. Auth tests cover HTTP request
 rejection and response framing.
 
+Test bind-address behavior after building the appropriate HTTP/TLS binaries:
+
+```sh
+python3 tests/bind-smoke.py
+python3 tests/bind-smoke.py --tls
+```
+
+On Windows use `py -3` instead of `python3`, and run `build.cmd cgi-test`
+first to also test CGI address metadata. The test uses temporary
+configurations and a local interface, not an external server.
+
 For native Windows tests, see [Windows setup](docs/WINDOWS.md).
 For optional JSPZ tests, see [JSPZ](docs/JSPZ.md).
 
 ## Security and project status
 
 Cornelia is a development server, not a production-security-certified
-release. Windows is intentionally loopback-only; do not expose it through
-a public reverse proxy. Linux legacy routing, CGI filesystem safety,
-FTP/FTPS, resource limits and public deployment require further review.
+release. Both platforms support configurable IPv4 binding with loopback
+in the supplied configuration. Network or public exposure requires a
+security review; Linux legacy routing, CGI filesystem safety, FTP/FTPS
+and resource limits in particular require further review.
 Use trusted local administrators and trusted CGI/JSPZ code; do not run the
 server with elevated privileges.
 

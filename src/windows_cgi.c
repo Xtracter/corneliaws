@@ -1,6 +1,6 @@
 /*
  * Native Windows CGI for CorneliaWS.
- * This module is used only by the loopback Windows development listener.
+ * This module is used by the native Windows development listener.
  * Configured CGI programs run with the Windows account of the server.
  */
 #include "../include/platform_win.h"
@@ -264,7 +264,15 @@ static char *build_env(const http_request *req, const server_conf *conf,
     if (n < 0 || (size_t)n >= sizeof(path)) goto done;
 
     snprintf(content_len, sizeof(content_len), "%d", req->post_data_len);
-    snprintf(port, sizeof(port), "%u", req->cSSL ? conf->tls_port : conf->port);
+    /* Use the accepted socket's actual local endpoint, not 0.0.0.0 or a
+     * hard-coded loopback address when the listener is on a LAN interface. */
+    struct sockaddr_in local;
+    int local_len = sizeof(local);
+    char local_ip[INET_ADDRSTRLEN];
+    if (getsockname(req->sockfd, (struct sockaddr *)&local, &local_len) == SOCKET_ERROR ||
+        local.sin_family != AF_INET ||
+        !inet_ntop(AF_INET, &local.sin_addr, local_ip, sizeof(local_ip))) goto done;
+    snprintf(port, sizeof(port), "%u", (unsigned int)ntohs(local.sin_port));
     n = snprintf(script_name, sizeof(script_name), "%s%s", CGI_ROUTE, req->file);
     if (n < 0 || (size_t)n >= sizeof(script_name)) goto done;
     n = snprintf(uri, sizeof(uri), "%s%s%s", script_name,
@@ -284,7 +292,8 @@ static char *build_env(const http_request *req, const server_conf *conf,
         {"TEMP", temp}, {"TMP", temp}, {"CORNELIA_HOME", home ? home : ""},
         {"GATEWAY_INTERFACE", "CGI/1.1"},
         {"SERVER_SOFTWARE", "CorneliaWS/2.0"},
-        {"SERVER_NAME", "localhost"}, {"SERVER_ADDR", "127.0.0.1"},
+        {"SERVER_NAME", !strcmp(local_ip, "127.0.0.1") ? "localhost" : local_ip},
+        {"SERVER_ADDR", local_ip},
         {"SERVER_PORT", port}, {"SERVER_PROTOCOL", req->httpv},
         {"REQUEST_SCHEME", req->cSSL ? "https" : "http"},
         {"HTTPS", req->cSSL ? "on" : "off"},

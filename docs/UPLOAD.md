@@ -1,8 +1,9 @@
 # Windows authenticated file store
 
-**Experimental, localhost-only.** Windows provides an isolated HTTPS-only
-store that is separate from the Linux legacy REST write implementation.
-Do not expose the Windows listener through a public reverse proxy.
+**Experimental; keep on localhost for development.** Windows provides an
+isolated HTTPS-only store that is separate from the Linux legacy REST write
+implementation. Configurable listener addresses do not remove the need for
+a dedicated security review before exposing this store to other clients.
 See [Windows setup](WINDOWS.md) and [authentication](AUTH.md).
 
 Both write methods are **disabled by default**. The temporary smoke test

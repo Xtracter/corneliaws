@@ -94,7 +94,7 @@ int main(void) {
     fputs("Content-Type: text/plain\r\n\r\n", stdout);
     const char *names[] = {"REQUEST_METHOD", "QUERY_STRING", "REQUEST_URI",
         "SCRIPT_NAME", "HTTP_X_TEST", "HTTP_COOKIE", "CONTENT_TYPE",
-        "CONTENT_LENGTH", "REMOTE_ADDR", "SERVER_PORT", "HTTPS",
+        "CONTENT_LENGTH", "REMOTE_ADDR", "SERVER_ADDR", "SERVER_NAME", "SERVER_PORT", "HTTPS",
         "HTTP_PROXY", "HTTP_AUTHORIZATION", "CORNY_TEST_SECRET", "REMOTE_USER", "AUTH_TYPE", NULL};
     for (int i = 0; names[i]; ++i) printf("%s=%s\n", names[i], env(names[i]));
     return 0;

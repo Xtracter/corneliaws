@@ -45,6 +45,7 @@ void print_server_conf(server_conf* serv){
 
 	printf("[server_conf]\n");
 	printf("server.name=%s\n", &serv->server_name[0]);
+	printf("server.bind.address=%s\n", serv->bind_address);
 	printf("server.port=%d\n", serv->port);
 	printf("server.ssl.port=%d\n", serv->ssl_port);
 	printf("server.tls.port=%d\n", serv->tls_port);
@@ -154,7 +155,25 @@ void print_server_conf(server_conf* serv){
 }
 
 
-void read_server_conf(FILE* fd, server_conf* serv){
+/* Validate canonical dotted-decimal IPv4 without depending on Winsock startup.
+ * Reject shorthand, hostnames, IPv6, whitespace and ambiguous leading zeros. */
+static int valid_bind_ipv4(const char *p) {
+    for (int octet = 0; octet < 4; ++octet) {
+        unsigned int value = 0, digits = 0;
+        if (*p == '0' && p[1] >= '0' && p[1] <= '9') return 0;
+        while (*p >= '0' && *p <= '9') {
+            if (++digits > 3) return 0;
+            value = value * 10 + (unsigned int)(*p++ - '0');
+        }
+        if (!digits || value > 255) return 0;
+        if (octet < 3) {
+            if (*p++ != '.') return 0;
+        } else if (*p != '\0') return 0;
+    }
+    return 1;
+}
+
+static int read_server_conf(FILE* fd, server_conf* serv){
 
     char* buffer = (char*)malloc(1024);
     char* chome = (char*)malloc(1024);
@@ -167,6 +186,21 @@ void read_server_conf(FILE* fd, server_conf* serv){
 	if(buffer[0]=='#') continue;
 	if(strcmp(clip(buffer),SERVER_CONF)==0) break;
 
+        /* Unlike older settings, do not silently ignore malformed/duplicate
+         * bind directives: an invalid recognized directive must not widen exposure. */
+        const char *line = buffer + strspn(buffer, " \t");
+        if (!strncmp(line, "server.bind.address", 19)) {
+            const char *value = line + 19;
+            if (line != buffer || *value != '=' || serv->bind_address[0] ||
+                !valid_bind_ipv4(value + 1)) {
+                fprintf(stderr, "Invalid or duplicate server.bind.address (expected numeric IPv4).\n");
+                free(chome);
+                free(buffer);
+                return -1;
+            }
+            strcpy(serv->bind_address, value + 1);
+            continue;
+        }
 	if((ptr=strstr(buffer,"server.www_root="))!=NULL){
 	 strcpy(&serv->www_root[0], ptr+16);
 	}
@@ -233,7 +267,7 @@ void read_server_conf(FILE* fd, server_conf* serv){
 
     free(chome);
     free(buffer);
-
+    return 0;
 }
 
 /* Strict, file-only realm definitions. No inline credentials or legacy hashes. */
@@ -624,7 +658,9 @@ int init_conf(const char* conf_file, server_conf* serv){
     FILE* fd;
     if((fd=fopen(conf_file,"r"))!=NULL){
 	while((fgets(buffer,1024,fd))!=NULL){
-	  if(strcmp(clip(buffer),SERVER_CONF)==0) read_server_conf(fd,serv);
+	  if(strcmp(clip(buffer),SERVER_CONF)==0) {
+            if (read_server_conf(fd,serv)) { fclose(fd); free(buffer); return -1; }
+        }
 	  else if(strcmp(clip(buffer),AUTH_CONF)==0) {
             if (read_auth_conf(fd,serv)) { fclose(fd); free(buffer); return -1; }
         }
@@ -649,6 +685,14 @@ int init_conf(const char* conf_file, server_conf* serv){
     }
 
     free(buffer);
+    if (!serv->bind_address[0]) {
+#ifdef _WIN32
+        strcpy(serv->bind_address, "127.0.0.1");
+#else
+        /* Preserve existing Linux deployments that omit the new setting. */
+        strcpy(serv->bind_address, "0.0.0.0");
+#endif
+    }
 
  return 0;
 }

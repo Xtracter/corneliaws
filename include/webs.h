@@ -178,6 +178,7 @@ typedef struct server_conf_t {
 	unsigned int port;
 	unsigned int ssl_port;
 	unsigned int tls_port;
+	char bind_address[16]; /* Numeric IPv4 address, including terminating NUL. */
 	unsigned int max_keep_alive;
 	char server_name[64];
         char www_root[256];

@@ -181,7 +181,11 @@ void init_server(void) {
     memset(&servaddr, 0, sizeof(servaddr));
 
     servaddr.sin_family = AF_INET;
-    servaddr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (inet_pton(AF_INET, serv_conf.bind_address, &servaddr.sin_addr) != 1) {
+        fprintf(stderr, "Invalid HTTP bind address: %s\n", serv_conf.bind_address);
+        close(sockfd);
+        exit(EXIT_FAILURE);
+    }
     servaddr.sin_port = htons(port);
 
     if (bind(sockfd, (SA*)&servaddr,
@@ -198,7 +202,7 @@ void init_server(void) {
         exit(EXIT_FAILURE);
     }
 
-    printf("\nCornelia listening on %d [HTTP]\n", port);
+    printf("\nCornelia listening on %s:%d [HTTP]\n", serv_conf.bind_address, port);
     printf("Server PID: %ld\n", (long)getpid());
 
     confc(1);

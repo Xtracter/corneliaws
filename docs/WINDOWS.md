@@ -1,7 +1,8 @@
 # Windows native server
 
 64-bit Windows 10/11, C99, Winsock2. A native executable runs without WSL
-or Cygwin. Windows binds to 127.0.0.1 only.
+or Cygwin. Windows binds to 127.0.0.1 by default; the administrator can
+select another local IPv4 address or 0.0.0.0.
 
 ## Build and start
 
@@ -57,7 +58,11 @@ HTTPS-only store.
 
 ## Configuration
 
-Edit conf/corny-windows.conf. See [CGI configuration](CGI.md) for native
+Edit conf/corny-windows.conf. Use `server.bind.address=127.0.0.1` for
+local development, or `server.bind.address=0.0.0.0` for all IPv4 interfaces
+(a specific assigned local IPv4 address is supported too). Restart HTTP/TLS
+after changing this setting; restrict LAN access with Windows Firewall.
+See the [README](../README.md) for details. See [CGI configuration](CGI.md) for native
 and interpreter mappings, and [JSPZ](JSPZ.md) for the default Java
 launcher mapping and discovery rules. The config is re-read by connection
 workers; restart for port changes. Treat configuration as trusted local
@@ -102,11 +107,14 @@ input. Unconfigured /admin and /rest are denied.
   upload store described in [UPLOAD.md](UPLOAD.md); neither can modify www or CGI.
   No request-body chunk decoding, directory listing, FTP/FTPS, virtual routes or proxy.
 
-**Security boundary:** this remains a loopback-only development server.
+**Security boundary:** this is a development server with loopback as the
+default bind address; enabling network access does not certify it for
+production use.
 CGI programs are executable code running with the same Windows account as
 Cornelia, not sandboxed. They can do whatever that account can do. Do not
-put untrusted executables in cgi-bin, run the server as Administrator, or
-expose the listener through a public reverse proxy. Browser-origin requests
+put untrusted executables in cgi-bin or run the server as Administrator.
+Review security before public exposure, including through a reverse proxy.
+Browser-origin requests
 to local CGI are possible even without CORS. Do not place sensitive write
 operations in CGI routes without application authorization and CSRF protection. Only ordinary ASCII
 URL path names and ordinary local filesystem paths are supported.

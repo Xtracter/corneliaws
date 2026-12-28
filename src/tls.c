@@ -86,7 +86,7 @@ static void init_tls_shutdown_hook(void)
     }
 }
 
-int create_tls_socket(int port)
+int create_tls_socket(int port, const char *bind_address)
 {
     struct sockaddr_in addr = {0};
     int reuse = 1;
@@ -103,7 +103,11 @@ int create_tls_socket(int port)
     }
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (inet_pton(AF_INET, bind_address, &addr.sin_addr) != 1) {
+        fprintf(stderr, "Invalid TLS bind address: %s\n", bind_address);
+        close(s);
+        exit(EXIT_FAILURE);
+    }
     if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         perror("Unable to bind TLS socket");
         close(s);
@@ -199,8 +203,9 @@ void init_tls_server(const server_conf *serv_conf)
     init_tls_shutdown_hook();
     SSL_CTX *ctx = create_context();
     configure_context(ctx, serv_conf->certcrt, serv_conf->keycrt);
-    int sock = create_tls_socket(serv_conf->tls_port);
-    printf("\nCornelia listening on %d [HTTPS/TLS]\n", serv_conf->tls_port);
+    int sock = create_tls_socket(serv_conf->tls_port, serv_conf->bind_address);
+    printf("\nCornelia listening on %s:%d [HTTPS/TLS]\n",
+           serv_conf->bind_address, serv_conf->tls_port);
     printf("TLS Server PID: %ld\n", (long)getpid());
     fflush(stdout);
     struct pollfd pfd = { .fd = sock, .events = POLLIN };
